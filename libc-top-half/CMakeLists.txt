@@ -99,8 +99,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/netinet/if_ether.h
   musl/include/paths.h
   musl/include/pty.h
-  musl/include/pwd.h
-  musl/include/pwd.h
   musl/include/resolv.h
   musl/include/scsi/scsi.h
   musl/include/scsi/scsi_ioctl.h
@@ -202,6 +200,13 @@ set(top_half_sources
   musl/src/exit/exit.c
   musl/src/exit/quick_exit.c
   musl/src/fcntl/creat.c
+  musl/src/temp/__randname.c
+  musl/src/temp/mkdtemp.c
+  musl/src/temp/mkostemp.c
+  musl/src/temp/mkostemps.c
+  musl/src/temp/mkstemp.c
+  musl/src/temp/mkstemps.c
+  musl/src/temp/mktemp.c
   musl/src/fenv/fegetexceptflag.c
   musl/src/fenv/feholdexcept.c
   musl/src/fenv/fenv.c

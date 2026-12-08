@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __wasip1__
+#include <wasi/waffle_posix.h>
+#endif
 
 #ifndef __wasip1__
 #include <stddefer.h>
@@ -25,6 +28,17 @@ int __wasilibc_nocwd_faccessat(int fd, const char *path, int amode, int flag) {
 #if defined(__wasip1__)
   // Check for target file existence and obtain the file type.
   __wasi_lookupflags_t lookup_flags = __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
+  // Waffle: check effective inode permissions and mount flags in the kernel.
+  if (__waffle_path_access_hook) {
+    __wasi_errno_t error =
+        __waffle_path_access_hook(fd, path, (uint32_t)amode, lookup_flags);
+    if (error == 0)
+      return 0;
+    if (error != __WASI_ERRNO_NOSYS) {
+      errno = error;
+      return -1;
+    }
+  }
   __wasi_filestat_t file;
   __wasi_errno_t error =
       __wasi_path_filestat_get(fd, lookup_flags, path, &file);

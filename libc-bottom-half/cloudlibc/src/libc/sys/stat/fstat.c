@@ -14,6 +14,19 @@
 
 int fstat(int fildes, struct stat *buf) {
 #if defined(__wasip1__)
+  // Waffle: the profile's extended filestat carries the mode and owner.
+  if (__waffle_fd_filestat_get_hook) {
+    __waffle_filestat_ext_t ext;
+    __wasi_errno_t error = __waffle_fd_filestat_get_hook(fildes, &ext);
+    if (error != __WASI_ERRNO_NOSYS) {
+      if (error != 0) {
+        errno = error;
+        return -1;
+      }
+      to_public_stat_ext(&ext, buf);
+      return 0;
+    }
+  }
   __wasi_filestat_t internal_stat;
   __wasi_errno_t error = __wasi_fd_filestat_get(fildes, &internal_stat);
   if (error != 0) {

@@ -10,6 +10,9 @@
 #include <assert.h>
 #include <wasi/api.h>
 #include <stdbool.h>
+#ifdef __wasip1__
+#include <wasi/waffle_posix.h>
+#endif
 
 static_assert(S_ISBLK(S_IFBLK), "Value mismatch");
 static_assert(S_ISCHR(S_IFCHR), "Value mismatch");
@@ -64,6 +67,23 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
        out->st_mode |= S_IFLNK;
        break;
    }
+}
+
+// Waffle: the Preview 1 fields, then the inode's permission bits, owner, and
+// 512-byte block count when the filesystem records them.
+static inline void to_public_stat_ext(const __waffle_filestat_ext_t *in,
+                                      struct stat *out) {
+  to_public_stat(&in->stat, out);
+  if ((in->flags & __WAFFLE_FILESTAT_EXT_MODE) != 0)
+    out->st_mode |= in->mode & 07777;
+  if ((in->flags & __WAFFLE_FILESTAT_EXT_OWNER) != 0) {
+    out->st_uid = in->uid;
+    out->st_gid = in->gid;
+  }
+  if ((in->flags & __WAFFLE_FILESTAT_EXT_BLOCKS) != 0) {
+    out->st_blocks = (blkcnt_t)in->blocks;
+    out->st_blksize = 4096;
+  }
 }
 #elif defined(__wasip2__) || defined(__wasip3__)
 #ifdef __wasip3__

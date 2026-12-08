@@ -47,3 +47,22 @@ int __wasilibc_nocwd_mkdirat_nomode(int fd, const char *path) {
 # error "Unsupported WASI version"
 #endif
 }
+
+#ifdef __wasip1__
+#include <wasi/waffle_posix.h>
+
+// Waffle: ask `mode` through the profile's hook; the kernel applies the
+// process umask and creates the directory with that mode in one step.
+int __waffle_nocwd_mkdirat_mode(int fd, const char *path, mode_t mode) {
+  __wasi_errno_t error = __WASI_ERRNO_NOSYS;
+  if (__waffle_path_create_directory_hook)
+    error = __waffle_path_create_directory_hook(fd, path, mode & 07777);
+  if (error == __WASI_ERRNO_NOSYS)
+    return __wasilibc_nocwd_mkdirat_nomode(fd, path);
+  if (error != 0) {
+    errno = error;
+    return -1;
+  }
+  return 0;
+}
+#endif

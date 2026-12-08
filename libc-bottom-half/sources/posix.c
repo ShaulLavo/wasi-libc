@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -12,6 +13,7 @@
 #include <wasi/libc-find-relpath.h>
 #include <wasi/libc-nocwd.h>
 #include <wasi/libc.h>
+#include <wasi/waffle_posix.h>
 
 static int find_relpath2(const char *path, char **relative,
                          size_t *relative_len) {
@@ -45,14 +47,7 @@ static int find_relpath_alt(const char *path, char **relative) {
   return fd;
 }
 
-int open(const char *path, int oflag, ...) {
-  // WASI libc's `openat` ignores the mode argument, so call a special
-  // entrypoint which avoids the varargs calling convention.
-  return __wasilibc_open_nomode(path, oflag);
-}
-
-// See the documentation in libc.h
-int __wasilibc_open_nomode(const char *path, int oflag) {
+static int open_mode(const char *path, int oflag, mode_t mode) {
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -62,7 +57,23 @@ int __wasilibc_open_nomode(const char *path, int oflag) {
     return -1;
   }
 
-  return __wasilibc_nocwd_openat_nomode(dirfd, relative_path, oflag);
+  return __waffle_nocwd_openat_mode(dirfd, relative_path, oflag, mode);
+}
+
+int open(const char *path, int oflag, ...) {
+  mode_t mode = 0;
+  if ((oflag & O_CREAT) != 0) {
+    va_list ap;
+    va_start(ap, oflag);
+    mode = va_arg(ap, mode_t);
+    va_end(ap);
+  }
+  return open_mode(path, oflag, mode);
+}
+
+// See the documentation in libc.h. Creation uses fopen's mode, 0666.
+int __wasilibc_open_nomode(const char *path, int oflag) {
+  return open_mode(path, oflag, 0666);
 }
 
 int access(const char *path, int amode) {
@@ -212,7 +223,6 @@ int remove(const char *path) {
 }
 
 int mkdir(const char *path, mode_t mode) {
-  (void)mode;
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -222,7 +232,7 @@ int mkdir(const char *path, mode_t mode) {
     return -1;
   }
 
-  return __wasilibc_nocwd_mkdirat_nomode(dirfd, relative_path);
+  return __waffle_nocwd_mkdirat_mode(dirfd, relative_path, mode);
 }
 
 DIR *opendir(const char *dirname) {
@@ -303,36 +313,20 @@ int rename(const char *old, const char *new) {
   return -1;
 }
 
-int chmod(const char *path, mode_t mode) {
-  (void)path;
-  (void)mode;
-  // TODO: We plan to support this eventually in WASI, but not yet.
-  // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
-  // implementation will build unmodified.
-  errno = ENOSYS;
-  return -1;
-}
+int chmod(const char *path, mode_t mode) { return __waffle_chmod(path, mode, 0); }
 
-int fchmod(int fd, mode_t mode) {
-  (void)fd;
-  (void)mode;
-  // TODO: We plan to support this eventually in WASI, but not yet.
-  // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
-  // implementation will build unmodified.
-  errno = ENOSYS;
-  return -1;
-}
+// Like `fchmodat`, but without the `at` part.
+int __waffle_chmod(const char *path, mode_t mode, int flag) {
+  char *relative_path;
+  int dirfd = find_relpath(path, &relative_path);
 
-int fchmodat(int fd, const char *path, mode_t mode, int flag) {
-  (void)fd;
-  (void)path;
-  (void)mode;
-  (void)flag;
-  // TODO: We plan to support this eventually in WASI, but not yet.
-  // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
-  // implementation will build unmodified.
-  errno = ENOSYS;
-  return -1;
+  // If we can't find a preopen for it, fail as if we can't find the path.
+  if (dirfd == -1) {
+    errno = ENOENT;
+    return -1;
+  }
+
+  return __waffle_nocwd_fchmodat(dirfd, relative_path, mode, flag);
 }
 
 int statvfs(const char *__restrict path, struct statvfs *__restrict buf) {

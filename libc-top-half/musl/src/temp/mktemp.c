@@ -17,7 +17,14 @@ char *mktemp(char *template)
 	}
 
 	do {
+#ifdef __wasilibc_unmodified_upstream /* WASI's __randname can fail */
 		__randname(template+l-6);
+#else
+		if (!__randname(template+l-6)) {
+			*template = 0;
+			return template;
+		}
+#endif
 		if (stat(template, &st)) {
 			if (errno != ENOENT) *template = 0;
 			return template;

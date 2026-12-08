@@ -33,7 +33,29 @@ static_assert(O_EXCL >> 12 == __WASI_OFLAGS_EXCL, "Value mismatch");
 static_assert(O_TRUNC >> 12 == __WASI_OFLAGS_TRUNC, "Value mismatch");
 #endif
 
+#ifdef __wasip1__
+#include <stdbool.h>
+#include <wasi/waffle_posix.h>
+
+static int openat_p1(int fd, const char *path, int oflag, bool with_mode,
+                     mode_t mode);
+
 int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
+  return openat_p1(fd, path, oflag, false, 0);
+}
+
+// Waffle: a creating open asks `mode` through the profile's hook; the kernel
+// applies the process umask and creates the file with that mode in one step.
+int __waffle_nocwd_openat_mode(int fd, const char *path, int oflag,
+                               mode_t mode) {
+  return openat_p1(fd, path, oflag, (oflag & O_CREAT) != 0, mode);
+}
+
+static int openat_p1(int fd, const char *path, int oflag, bool with_mode,
+                     mode_t mode) {
+#else
+int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
+#endif
 #if defined(__wasip1__)
   // Compute rights corresponding with the access modes provided.
   // Attempt to obtain all rights, except the ones that contradict the
@@ -86,10 +108,17 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
   __wasi_rights_t fs_rights_base = max & fsb_cur.fs_rights_inheriting;
   __wasi_rights_t fs_rights_inheriting = fsb_cur.fs_rights_inheriting;
   __wasi_fd_t newfd;
-  error = __wasi_path_open(fd, lookup_flags, path,
-                                 (oflag >> 12) & 0xfff,
-                                 fs_rights_base, fs_rights_inheriting, fs_flags,
-                                 &newfd);
+  error = __WASI_ERRNO_NOSYS;
+  if (with_mode && __waffle_path_open_hook)
+    error = __waffle_path_open_hook(fd, lookup_flags, path,
+                                    (oflag >> 12) & 0xfff, fs_rights_base,
+                                    fs_rights_inheriting, fs_flags,
+                                    mode & 07777, &newfd);
+  if (error == __WASI_ERRNO_NOSYS)
+    error = __wasi_path_open(fd, lookup_flags, path,
+                                   (oflag >> 12) & 0xfff,
+                                   fs_rights_base, fs_rights_inheriting, fs_flags,
+                                   &newfd);
   if (error != 0) {
     errno = error;
     return -1;

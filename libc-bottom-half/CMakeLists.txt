@@ -148,6 +148,9 @@ if (WASI STREQUAL "p1")
     sources/accept-wasip1.c
     sources/__waffle_command_cwd_default.c
     sources/__waffle_process_default.c
+    sources/waffle_chmod.c
+    sources/waffle_identity.c
+    sources/waffle_modes.c
   )
 else()
   list(APPEND bottom_half_sources

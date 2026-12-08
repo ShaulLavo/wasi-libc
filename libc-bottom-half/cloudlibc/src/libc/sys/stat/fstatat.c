@@ -25,6 +25,21 @@ int __wasilibc_nocwd_fstatat(int fd, const char *restrict path, struct stat *res
   if ((flag & AT_SYMLINK_NOFOLLOW) == 0)
       lookup_flags |= __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
 
+  // Waffle: the profile's extended filestat carries the mode and owner.
+  if (__waffle_path_filestat_get_hook) {
+    __waffle_filestat_ext_t ext;
+    __wasi_errno_t error =
+        __waffle_path_filestat_get_hook(fd, lookup_flags, path, &ext);
+    if (error != __WASI_ERRNO_NOSYS) {
+      if (error != 0) {
+        errno = error;
+        return -1;
+      }
+      to_public_stat_ext(&ext, buf);
+      return 0;
+    }
+  }
+
   // Perform system call.
   __wasi_filestat_t internal_stat;
   __wasi_errno_t error =

@@ -8,12 +8,14 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <wasi/libc-nocwd.h>
 #include <wasi/libc.h>
+#include <wasi/waffle_posix.h>
 
 // If the platform doesn't define O_TMPFILE, we don't need to worry about it.
 #ifndef O_TMPFILE
@@ -21,11 +23,19 @@
 #endif
 
 int openat(int dirfd, const char *pathname, int flags, ...) {
-  if (dirfd == AT_FDCWD || pathname[0] == '/') {
-    return open(pathname, flags);
+  mode_t mode = 0;
+  if ((flags & O_CREAT) != 0) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = va_arg(ap, mode_t);
+    va_end(ap);
   }
 
-  return __wasilibc_nocwd_openat_nomode(dirfd, pathname, flags);
+  if (dirfd == AT_FDCWD || pathname[0] == '/') {
+    return open(pathname, flags, mode);
+  }
+
+  return __waffle_nocwd_openat_mode(dirfd, pathname, flags, mode);
 }
 
 int symlinkat(const char *target, int dirfd, const char *linkpath) {
@@ -50,7 +60,15 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
     return mkdir(pathname, mode);
   }
 
-  return __wasilibc_nocwd_mkdirat_nomode(dirfd, pathname);
+  return __waffle_nocwd_mkdirat_mode(dirfd, pathname, mode);
+}
+
+int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
+  if (dirfd == AT_FDCWD || pathname[0] == '/') {
+    return __waffle_chmod(pathname, mode, flags);
+  }
+
+  return __waffle_nocwd_fchmodat(dirfd, pathname, mode, flags);
 }
 
 DIR *opendirat(int dirfd, const char *path) {

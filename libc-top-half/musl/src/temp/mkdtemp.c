@@ -14,7 +14,11 @@ char *mkdtemp(char *template)
 	}
 
 	do {
+#ifdef __wasilibc_unmodified_upstream /* WASI's __randname can fail */
 		__randname(template+l-6);
+#else
+		if (!__randname(template+l-6)) break;
+#endif
 		if (!mkdir(template, 0700)) return template;
 	} while (--retries && errno == EEXIST);
 

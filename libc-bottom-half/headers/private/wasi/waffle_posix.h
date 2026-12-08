@@ -1,0 +1,69 @@
+#ifndef __wasi_waffle_posix_h
+#define __wasi_waffle_posix_h
+
+// Waffle's POSIX file modes, ownership and umask. See docs/wasi-libc.md in the
+// Waffle repository.
+
+#include <stdint.h>
+#include <sys/types.h>
+#include <wasi/api.h>
+
+// The single guest principal that getuid and getpwuid report.
+#define __WAFFLE_PRINCIPAL_UID 1000
+#define __WAFFLE_PRINCIPAL_GID 1000
+#define __WAFFLE_PRINCIPAL_NAME "user"
+
+// runtime_fs's extended filestat: the Preview 1 record, then the inode's mode,
+// owner, and 512-byte block count when the flags say the filesystem records them.
+typedef struct __waffle_filestat_ext {
+  __wasi_filestat_t stat;
+  uint32_t flags;
+  uint32_t mode;
+  uint32_t uid;
+  uint32_t gid;
+  uint64_t blocks;
+} __waffle_filestat_ext_t;
+#define __WAFFLE_FILESTAT_EXT_MODE 1u
+#define __WAFFLE_FILESTAT_EXT_OWNER 2u
+#define __WAFFLE_FILESTAT_EXT_BLOCKS 4u
+
+// The Waffle profile's hooks. waffle-command-cwd.o defines each over a
+// runtime_fs import; a plain link leaves them null and imports nothing new.
+// Each returns a WASI errno. ENOSYS means the host has no such support, and the
+// caller falls back to plain Preview 1.
+#ifdef __WAFFLE_PROFILE_HOOKS_DEFINED
+#define __WAFFLE_HOOK
+#else
+#define __WAFFLE_HOOK __attribute__((__weak__))
+#endif
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_umask_hook(uint32_t mask, uint32_t *previous);
+__WAFFLE_HOOK extern __wasi_errno_t __waffle_path_open_hook(
+    __wasi_fd_t fd, __wasi_lookupflags_t dirflags, const char *path,
+    __wasi_oflags_t oflags, __wasi_rights_t fs_rights_base,
+    __wasi_rights_t fs_rights_inheriting, __wasi_fdflags_t fdflags,
+    uint32_t mode, __wasi_fd_t *opened);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_create_directory_hook(__wasi_fd_t fd, const char *path,
+                                    uint32_t mode);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_fd_filestat_get_hook(__wasi_fd_t fd, __waffle_filestat_ext_t *out);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_filestat_get_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                const char *path, __waffle_filestat_ext_t *out);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_fd_filestat_set_mode_hook(__wasi_fd_t fd, uint32_t mode);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_filestat_set_mode_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                     const char *path, uint32_t mode);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
+                          __wasi_lookupflags_t flags);
+
+int __waffle_chmod(const char *path, mode_t mode, int flag);
+int __waffle_nocwd_fchmodat(int dirfd, const char *path, mode_t mode, int flag);
+int __waffle_nocwd_openat_mode(int dirfd, const char *path, int oflag,
+                               mode_t mode);
+int __waffle_nocwd_mkdirat_mode(int dirfd, const char *path, mode_t mode);
+
+#endif

@@ -4,8 +4,12 @@
 #endif
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sysexits.h>
 #include <unistd.h>
+// This object defines the profile hooks, so it declares them strong.
+#define __WAFFLE_PROFILE_HOOKS_DEFINED
+#include <wasi/waffle_posix.h>
 
 __attribute__((import_module("runtime_proc"), import_name("cwd")))
 extern int32_t __waffle_runtime_proc_cwd(char *buf, uint32_t capacity);
@@ -96,3 +100,90 @@ __attribute__((noinline)) void __waffle_init_command_cwd(void) {
 // the signal imports stay only when the program reaches abort() or a signal call.
 extern void __waffle_abort(void);
 __attribute__((__visibility__("hidden"))) void (*const __waffle_abort_link)(void) = __waffle_abort;
+
+// The Waffle profile's hooks (wasi/waffle_posix.h) over runtime_fs. See
+// docs/host-abi.md in the Waffle repository.
+
+__attribute__((import_module("runtime_fs"), import_name("umask"))) extern uint32_t
+__waffle_runtime_fs_umask(uint32_t mask, uint32_t *previous);
+
+__attribute__((import_module("runtime_fs"), import_name("path_open_mode"))) extern uint32_t
+__waffle_runtime_fs_path_open_mode(uint32_t fd, uint32_t dirflags, const char *path,
+                                   uint32_t path_len, uint32_t oflags,
+                                   uint64_t fs_rights_base,
+                                   uint64_t fs_rights_inheriting, uint32_t fdflags,
+                                   uint32_t mode, __wasi_fd_t *opened);
+
+__attribute__((import_module("runtime_fs"),
+               import_name("path_create_directory_mode"))) extern uint32_t
+__waffle_runtime_fs_path_create_directory_mode(uint32_t fd, const char *path,
+                                               uint32_t path_len, uint32_t mode);
+
+__attribute__((import_module("runtime_fs"), import_name("fd_filestat_ext"))) extern uint32_t
+__waffle_runtime_fs_fd_filestat_ext(uint32_t fd, __waffle_filestat_ext_t *out, uint32_t out_len);
+
+__attribute__((import_module("runtime_fs"), import_name("path_filestat_ext"))) extern uint32_t
+__waffle_runtime_fs_path_filestat_ext(uint32_t fd, uint32_t flags, const char *path,
+                                      uint32_t path_len, __waffle_filestat_ext_t *out,
+                                      uint32_t out_len);
+
+__attribute__((import_module("runtime_fs"), import_name("path_access"))) extern uint32_t
+__waffle_runtime_fs_path_access(uint32_t fd, const char *path, uint32_t path_len, uint32_t amode,
+                                uint32_t flags);
+
+__attribute__((import_module("runtime_fs"), import_name("fd_filestat_set_mode"))) extern uint32_t
+__waffle_runtime_fs_fd_filestat_set_mode(uint32_t fd, uint32_t mode);
+
+__attribute__((import_module("runtime_fs"), import_name("path_filestat_set_mode"))) extern uint32_t
+__waffle_runtime_fs_path_filestat_set_mode(uint32_t fd, const char *path, uint32_t path_len,
+                                           uint32_t flags, uint32_t mode);
+
+_Static_assert(sizeof(__waffle_filestat_ext_t) == 88, "runtime_fs extended filestat is 88 bytes");
+
+__wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
+  return (__wasi_errno_t)__waffle_runtime_fs_umask(mask, previous);
+}
+
+__wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirflags,
+                                       const char *path, __wasi_oflags_t oflags,
+                                       __wasi_rights_t fs_rights_base,
+                                       __wasi_rights_t fs_rights_inheriting,
+                                       __wasi_fdflags_t fdflags, uint32_t mode,
+                                       __wasi_fd_t *opened) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_open_mode(
+      fd, dirflags, path, (uint32_t)strlen(path), oflags, fs_rights_base,
+      fs_rights_inheriting, fdflags, mode, opened);
+}
+
+__wasi_errno_t __waffle_path_create_directory_hook(__wasi_fd_t fd, const char *path,
+                                                   uint32_t mode) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_create_directory_mode(
+      fd, path, (uint32_t)strlen(path), mode);
+}
+
+__wasi_errno_t __waffle_fd_filestat_get_hook(__wasi_fd_t fd, __waffle_filestat_ext_t *out) {
+  return (__wasi_errno_t)__waffle_runtime_fs_fd_filestat_ext(fd, out, (uint32_t)sizeof(*out));
+}
+
+__wasi_errno_t __waffle_path_filestat_get_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                               const char *path,
+                                               __waffle_filestat_ext_t *out) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_filestat_ext(
+      fd, flags, path, (uint32_t)strlen(path), out, (uint32_t)sizeof(*out));
+}
+
+__wasi_errno_t __waffle_fd_filestat_set_mode_hook(__wasi_fd_t fd, uint32_t mode) {
+  return (__wasi_errno_t)__waffle_runtime_fs_fd_filestat_set_mode(fd, mode);
+}
+
+__wasi_errno_t __waffle_path_filestat_set_mode_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                                    const char *path, uint32_t mode) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_filestat_set_mode(
+      fd, path, (uint32_t)strlen(path), flags, mode);
+}
+
+__wasi_errno_t __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
+                                         __wasi_lookupflags_t flags) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_access(
+      fd, path, (uint32_t)strlen(path), amode, flags);
+}

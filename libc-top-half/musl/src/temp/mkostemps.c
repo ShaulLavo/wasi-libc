@@ -16,7 +16,11 @@ int __mkostemps(char *template, int len, int flags)
 	flags -= flags & O_ACCMODE;
 	int fd, retries = 100;
 	do {
+#ifdef __wasilibc_unmodified_upstream /* WASI's __randname can fail */
 		__randname(template+l-len-6);
+#else
+		if (!__randname(template+l-len-6)) break;
+#endif
 		if ((fd = open(template, flags | O_RDWR | O_CREAT | O_EXCL, 0600))>=0)
 			return fd;
 	} while (--retries && errno == EEXIST);
