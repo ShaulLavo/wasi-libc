@@ -1,0 +1,118 @@
+name: Waffle Sysroot Release
+
+on:
+  push:
+    tags:
+      - 'waffle-v*'
+
+permissions:
+  contents: write
+
+env:
+  WASI_SDK_VERSION: "34.0"
+  WASI_SDK_SHA256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+
+jobs:
+  release:
+    name: Build & publish waffle-sysroot release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify exact tag, HEAD, and waffle branch binding
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          git fetch --no-tags origin refs/heads/waffle:refs/remotes/origin/waffle
+          git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+          head_sha=$(git rev-parse HEAD)
+          tag_sha=$(git rev-parse "refs/tags/${tag}^{commit}")
+          test "$head_sha" = "$GITHUB_SHA"
+          test "$tag_sha" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/waffle
+          echo "Verified tag $tag -> commit $GITHUB_SHA on origin/waffle"
+
+      - name: Install ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Restore pinned wasi-sdk 34.0
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}
+
+      - name: Download pinned wasi-sdk 34.0
+        if: steps.sdk.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh release download wasi-sdk-34 --repo WebAssembly/wasi-sdk --pattern wasi-sdk-34.0-x86_64-linux.tar.gz --output wasi-sdk.tar.gz
+          printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
+          tar -xzf wasi-sdk.tar.gz
+          rm -f wasi-sdk.tar.gz
+
+      - name: Build deterministic release assets & verify two-directory reproducibility
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          sysroot_asset="waffle-sysroot-${tag}-wasm32-wasip1.tar.gz"
+          source_asset="waffle-wasi-libc-source-${tag}.tar.gz"
+          manifest_asset="waffle-sysroot-${tag}-manifest.json"
+          out="$RUNNER_TEMP/release-assets"
+          rm -rf "$out" "$RUNNER_TEMP/repro-a" "$RUNNER_TEMP/repro-b" "$RUNNER_TEMP/extracted"
+          mkdir -p "$out" "$RUNNER_TEMP/repro-a/src" "$RUNNER_TEMP/repro-b/src" "$RUNNER_TEMP/extracted"
+
+          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/repro-a/src"
+          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/repro-b/src"
+
+          bash "$RUNNER_TEMP/repro-a/src/scripts/build-waffle-sysroot.sh" \
+            --tarball "$out/$sysroot_asset" \
+            --manifest "$out/$manifest_asset" \
+            --tag "$tag" \
+            --commit "$GITHUB_SHA"
+          bash "$RUNNER_TEMP/repro-b/src/scripts/build-waffle-sysroot.sh" \
+            --tarball "$RUNNER_TEMP/sysroot-b.tar.gz" \
+            --tag "$tag" \
+            --commit "$GITHUB_SHA"
+          cmp "$out/$sysroot_asset" "$RUNNER_TEMP/sysroot-b.tar.gz"
+
+          bash scripts/build-waffle-sysroot.sh \
+            --source-tarball "$out/$source_asset" \
+            --commit "$GITHUB_SHA"
+          bash scripts/build-waffle-sysroot.sh \
+            --source-tarball "$RUNNER_TEMP/source-b.tar.gz" \
+            --commit "$GITHUB_SHA"
+          cmp "$out/$source_asset" "$RUNNER_TEMP/source-b.tar.gz"
+
+          tar -xzf "$out/$sysroot_asset" -C "$RUNNER_TEMP/extracted"
+          bash scripts/smoke-test-sysroot.sh "$RUNNER_TEMP/extracted/sysroot"
+
+          (
+            cd "$out"
+            sha256sum "$sysroot_asset" "$source_asset" "$manifest_asset" > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          out="$RUNNER_TEMP/release-assets"
+          gh release create "$tag" \
+            --verify-tag \
+            --title "$tag" \
+            --notes "Deterministic Waffle \`wasm32-wasip1\` sysroot and corresponding fork source built from commit \`${GITHUB_SHA}\` with \`wasi-sdk 34.0\` (upstream \`wasi-libc\` base \`2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13\`)." \
+            "$out/waffle-sysroot-${tag}-wasm32-wasip1.tar.gz" \
+            "$out/waffle-wasi-libc-source-${tag}.tar.gz" \
+            "$out/waffle-sysroot-${tag}-manifest.json" \
+            "$out/SHA256SUMS"

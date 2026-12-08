@@ -1,4 +1,14 @@
-# `wasi-libc`
+# `wasi-libc` (Waffle fork)
+
+This `waffle` branch maintains [Waffle](https://github.com/ShaulLavo/waffle)'s `wasm32-wasip1` libc modifications on top of upstream [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc) (`main` tracks upstream unmodified).
+
+Deterministic prebuilt sysroot tarballs (`waffle-sysroot-<tag>-wasm32-wasip1.tar.gz`) and matching source archives (`waffle-wasi-libc-source-<tag>.tar.gz`) are published on `waffle-v*` releases. Build locally with:
+
+```sh
+bash scripts/build-waffle-sysroot.sh --sysroot /path/to/new-sysroot
+```
+
+---
 
 `wasi-libc` is a libc for WebAssembly programs built on top of WASI system
 calls. It provides a wide array of POSIX-compatible C APIs, including support

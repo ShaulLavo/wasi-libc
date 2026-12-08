@@ -1,0 +1,84 @@
+name: Waffle Sysroot CI
+
+on:
+  push:
+    branches:
+      - waffle
+  pull_request:
+    branches:
+      - waffle
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  WASI_SDK_VERSION: "34.0"
+  WASI_SDK_URL: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz"
+  WASI_SDK_SHA256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+
+jobs:
+  sysroot:
+    name: Build, reproducibility & smoke tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Restore pinned wasi-sdk 34.0
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}
+
+      - name: Download pinned wasi-sdk 34.0
+        if: steps.sdk.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh release download wasi-sdk-34 --repo WebAssembly/wasi-sdk --pattern wasi-sdk-34.0-x86_64-linux.tar.gz --output wasi-sdk.tar.gz
+          printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
+          tar -xzf wasi-sdk.tar.gz
+          rm -f wasi-sdk.tar.gz
+
+      - name: Verify two-directory deterministic sysroot build
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/repro-a" "$RUNNER_TEMP/repro-b"
+          mkdir -p "$RUNNER_TEMP/repro-a/src" "$RUNNER_TEMP/repro-b/src"
+          tar -cf - --exclude=.git . | tar -xf - -C "$RUNNER_TEMP/repro-a/src"
+          tar -cf - --exclude=.git . | tar -xf - -C "$RUNNER_TEMP/repro-b/src"
+
+          bash "$RUNNER_TEMP/repro-a/src/scripts/build-waffle-sysroot.sh" \
+            --tarball "$RUNNER_TEMP/sysroot-a.tar.gz" \
+            --manifest "$RUNNER_TEMP/manifest-a.json" \
+            --commit "$GITHUB_SHA"
+          bash "$RUNNER_TEMP/repro-b/src/scripts/build-waffle-sysroot.sh" \
+            --tarball "$RUNNER_TEMP/sysroot-b.tar.gz" \
+            --manifest "$RUNNER_TEMP/manifest-b.json" \
+            --commit "$GITHUB_SHA"
+
+          cmp "$RUNNER_TEMP/sysroot-a.tar.gz" "$RUNNER_TEMP/sysroot-b.tar.gz"
+          sha256sum "$RUNNER_TEMP/sysroot-a.tar.gz"
+
+      - name: Verify extracted sysroot smoke proofs
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/extracted"
+          mkdir -p "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/sysroot-a.tar.gz" -C "$RUNNER_TEMP/extracted"
+          bash scripts/smoke-test-sysroot.sh "$RUNNER_TEMP/extracted/sysroot"
