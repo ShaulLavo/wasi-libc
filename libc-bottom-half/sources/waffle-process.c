@@ -1,6 +1,7 @@
 // Waffle's POSIX process surface over the runtime_proc kernel imports.
 // Linking waffle-process.o replaces libc.a's stock WASI pipe, dup and
-// close-on-exec behaviour and adds getpid, getppid, kill and waitpid.
+// close-on-exec behaviour and adds getpid, getppid, kill, wait, waitpid and
+// waitid.
 #define _GNU_SOURCE
 #include <wasi/api.h>
 #if !defined(__wasip1__)
@@ -43,8 +44,8 @@ RUNTIME_PROC("getpgid") extern int32_t __waffle_rp_getpgid(int32_t pid);
 RUNTIME_PROC("getsid") extern int32_t __waffle_rp_getsid(int32_t pid);
 RUNTIME_PROC("probe_process") extern int32_t
     __waffle_rp_probe_process(int32_t pid);
-RUNTIME_PROC("wait_pid") extern int32_t
-    __waffle_rp_wait_pid(int32_t pid, uint32_t flags, void *out);
+RUNTIME_PROC("waitid") extern int32_t
+    __waffle_rp_waitid(int32_t idtype, int32_t id, int32_t options, void *out);
 RUNTIME_PROC("poll") extern int32_t __waffle_rp_poll(const void *subscriptions,
                                                      uint32_t count,
                                                      int32_t timeout,
@@ -56,6 +57,8 @@ RUNTIME_PROC("exec") extern int32_t __waffle_rp_exec(const char *json,
                                                      uint32_t len);
 RUNTIME_PROC("start_status") extern int32_t
     __waffle_rp_start_status(int32_t pid);
+RUNTIME_PROC("release_start_status") extern int32_t
+    __waffle_rp_release_start_status(int32_t pid);
 
 // Pull libc's TTY hooks object when waffle-process.o is linked; --gc-sections
 // drops this pointer and any unused runtime_proc.tty_* imports.
@@ -69,17 +72,7 @@ __attribute__((__visibility__("hidden"))) int32_t (
 #define RP_CLOEXEC 1u
 #define RP_DUP_EXACT 2u
 // runtime_proc.poll subscription kinds.
-#define RP_POLL_CHILD 2u
 #define RP_POLL_CHILD_START 6u
-#define RP_POLL_CHILD_STOPPED 8u
-#define RP_POLL_CHILD_CONTINUED 9u
-
-// WaitResult kinds.
-#define RP_WAIT_EXITED 0u
-#define RP_WAIT_SIGNALED 1u
-#define RP_WAIT_START_FAILED 2u
-#define RP_WAIT_STOPPED 3u
-#define RP_WAIT_CONTINUED 4u
 
 static int fail(int32_t result) {
   errno = -result;
@@ -234,10 +227,16 @@ pid_t getsid(pid_t pid) { return descriptor_result(__waffle_rp_getsid(pid)); }
 
 pid_t getpgrp(void) { return descriptor_result(__waffle_rp_getpgid(0)); }
 
-struct wait_result {
-  uint32_t kind;
-  int32_t value;
+struct waffle_waitid_result {
+  int32_t pid;
+  int32_t code;
+  int32_t status;
+  int32_t uid;
+  int32_t signo;
 };
+
+_Static_assert(sizeof(struct waffle_waitid_result) == 20,
+               "waffle_waitid_result must be 20 bytes");
 
 struct poll_subscription {
   uint32_t kind;
@@ -251,22 +250,63 @@ struct poll_event {
   uint32_t flags;
 };
 
-static int wait_status(const struct wait_result *result, int *status) {
-  switch (result->kind) {
-  case RP_WAIT_EXITED:
-    *status = (result->value & 0xff) << 8;
+static int decode_waitid_target(idtype_t idtype, id_t id, int32_t *raw_id) {
+  switch (idtype) {
+  case P_ALL:
+    *raw_id = 0;
     return 0;
-  case RP_WAIT_SIGNALED:
-    *status = result->value & 0x7f;
+  case P_PID:
+    if (id == 0 || id > (id_t)INT32_MAX)
+      return -EINVAL;
+    *raw_id = (int32_t)id;
     return 0;
-  case RP_WAIT_START_FAILED:
-    // A program that could not start reads like the shell's command errors.
-    *status = (result->value == ENOENT ? 127 : 126) << 8;
+  case P_PGID:
+    if (id > (id_t)INT32_MAX)
+      return -EINVAL;
+    *raw_id = (int32_t)id;
     return 0;
-  case RP_WAIT_STOPPED:
-    *status = ((result->value & 0xff) << 8) | 0x7f;
+  default:
+    return -EINVAL;
+  }
+}
+
+int waitid(idtype_t idtype, id_t id, siginfo_t *infop, int options) {
+  int32_t raw_id = 0;
+  int target_err = decode_waitid_target(idtype, id, &raw_id);
+  if (target_err < 0)
+    return fail(target_err);
+  struct waffle_waitid_result raw;
+  int32_t rc = __waffle_rp_waitid((int32_t)idtype, raw_id, options, &raw);
+  if (rc < 0)
+    return fail(rc);
+  if (infop == NULL)
     return 0;
-  case RP_WAIT_CONTINUED:
+  memset(infop, 0, sizeof *infop);
+  if (raw.pid == 0)
+    return 0;
+  infop->si_signo = raw.signo;
+  infop->si_code = raw.code;
+  infop->si_pid = raw.pid;
+  infop->si_uid = (uid_t)raw.uid;
+  infop->si_status = raw.status;
+  return 0;
+}
+
+static int waitid_status(const struct waffle_waitid_result *raw, int *status) {
+  switch (raw->code) {
+  case CLD_EXITED:
+    *status = (raw->status & 0xff) << 8;
+    return 0;
+  case CLD_KILLED:
+    *status = raw->status & 0x7f;
+    return 0;
+  case CLD_DUMPED:
+    *status = (raw->status & 0x7f) | 0x80;
+    return 0;
+  case CLD_STOPPED:
+    *status = ((raw->status & 0xff) << 8) | 0x7f;
+    return 0;
+  case CLD_CONTINUED:
     *status = 0xffff;
     return 0;
   default:
@@ -275,55 +315,42 @@ static int wait_status(const struct wait_result *result, int *status) {
   }
 }
 
-// Blocks until the child can be collected. A handled signal pending for the
-// caller ends the wait with EINTR and stays pending; the child stays waitable.
 pid_t waitpid(pid_t pid, int *status, int options) {
   if ((options & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0) {
     errno = EINVAL;
     return -1;
   }
-  // The contract takes one positive pid. Waiting for any child (-1) or for a
-  // process group (0 or below -1) is not provided yet.
-  if (pid <= 0) {
-    errno = ENOTSUP;
+  if (pid == INT_MIN) {
+    errno = ECHILD;
     return -1;
   }
-  uint32_t wait_flags = (uint32_t)(options & (WUNTRACED | WCONTINUED));
-  for (;;) {
-    struct wait_result result;
-    int32_t waited = __waffle_rp_wait_pid(pid, wait_flags, &result);
-    if (waited == 0) {
-      int decoded;
-      if (wait_status(&result, &decoded) < 0)
-        return -1;
-      if (status)
-        *status = decoded;
-      return pid;
-    }
-    if (waited != -EAGAIN)
-      return fail(waited);
-    if ((options & WNOHANG) != 0)
-      return 0;
-    struct poll_subscription subscriptions[3];
-    uint32_t count = 0;
-    subscriptions[count++] =
-        (struct poll_subscription){RP_POLL_CHILD, (uint32_t)pid, 0};
-    if ((options & WUNTRACED) != 0)
-      subscriptions[count++] =
-          (struct poll_subscription){RP_POLL_CHILD_STOPPED, (uint32_t)pid, 0};
-    if ((options & WCONTINUED) != 0)
-      subscriptions[count++] =
-          (struct poll_subscription){RP_POLL_CHILD_CONTINUED, (uint32_t)pid, 0};
-    struct poll_event events[3];
-    int32_t ready = __waffle_rp_poll(subscriptions, count, -1, events);
-    if (ready < 0)
-      return fail(ready);
-    if (ready == 0) {
-      errno = EINTR;
-      return -1;
-    }
+  int32_t idtype = P_PGID;
+  int32_t id = 0;
+  if (pid > 0) {
+    idtype = P_PID;
+    id = (int32_t)pid;
+  } else if (pid == -1) {
+    idtype = P_ALL;
+  } else if (pid < -1) {
+    id = (int32_t)(-pid);
   }
+  int32_t wait_options =
+      WEXITED | (options & (WNOHANG | WUNTRACED | WCONTINUED));
+  struct waffle_waitid_result raw;
+  int32_t rc = __waffle_rp_waitid(idtype, id, wait_options, &raw);
+  if (rc < 0)
+    return fail(rc);
+  if (raw.pid == 0)
+    return 0;
+  int decoded;
+  if (waitid_status(&raw, &decoded) < 0)
+    return -1;
+  if (status)
+    *status = decoded;
+  return (pid_t)raw.pid;
 }
+
+pid_t wait(int *status) { return waitpid(-1, status, 0); }
 
 struct json_buf {
   char *data;
@@ -569,22 +596,25 @@ static uint64_t sigset_low_bits(const sigset_t *set) {
 
 static void reap_failed_spawn(int32_t child) {
   for (;;) {
-    struct wait_result wr;
-    int32_t waited = __waffle_rp_wait_pid(child, 0, &wr);
-    if (waited == 0)
-      return;
-    if (waited == -EINTR)
-      continue;
-    if (waited != -EAGAIN)
-      return;
-    struct poll_subscription sub = {RP_POLL_CHILD, (uint32_t)child, 0};
-    struct poll_event ev;
-    int32_t ready = __waffle_rp_poll(&sub, 1u, -1, &ev);
-    if (ready == 0 || ready == -EINTR)
-      continue;
-    if (ready < 0)
+    struct waffle_waitid_result raw;
+    int32_t rc = __waffle_rp_waitid(P_PID, child, WEXITED, &raw);
+    if (rc == 0 || rc != -EINTR)
       return;
   }
+}
+
+static int finish_spawn_status(int32_t child, int32_t st, pid_t *pid) {
+  __waffle_rp_release_start_status(child);
+  if (st == 0 || st == -ECANCELED) {
+    if (pid)
+      *pid = child;
+    return 0;
+  }
+  if (st > 0) {
+    reap_failed_spawn(child);
+    return (int)st;
+  }
+  return (int)(-st);
 }
 
 static int validate_spawn_attr(const posix_spawnattr_t *attrp) {
@@ -626,7 +656,7 @@ static int spawn_with_cwd(pid_t *restrict pid, const char *restrict path,
   json_append_str(&buf, cwd);
   json_append_lit(&buf, ",\"job\":");
   json_append_i32(&buf, job);
-  json_append_lit(&buf, ",\"exactDescriptors\":true");
+  json_append_lit(&buf, ",\"exactDescriptors\":true,\"observeStart\":true");
   if (search_path != NULL) {
     json_append_lit(&buf, ",\"searchPath\":");
     json_append_str(&buf, search_path);
@@ -657,17 +687,8 @@ static int spawn_with_cwd(pid_t *restrict pid, const char *restrict path,
     return (int)(-child);
   for (;;) {
     int32_t st = __waffle_rp_start_status(child);
-    if (st == 0 || st == -ECANCELED) {
-      if (pid)
-        *pid = child;
-      return 0;
-    }
-    if (st > 0) {
-      reap_failed_spawn(child);
-      return (int)st;
-    }
     if (st != -EAGAIN)
-      return (int)(-st);
+      return finish_spawn_status(child, st, pid);
     struct poll_subscription sub = {RP_POLL_CHILD_START, (uint32_t)child, 0};
     struct poll_event ev;
     int32_t ready = __waffle_rp_poll(&sub, 1u, -1, &ev);
@@ -675,15 +696,9 @@ static int spawn_with_cwd(pid_t *restrict pid, const char *restrict path,
       continue;
     if (ready < 0) {
       int32_t recheck = __waffle_rp_start_status(child);
-      if (recheck == 0 || recheck == -ECANCELED) {
-        if (pid)
-          *pid = child;
-        return 0;
-      }
-      if (recheck > 0) {
-        reap_failed_spawn(child);
-        return (int)recheck;
-      }
+      if (recheck != -EAGAIN)
+        return finish_spawn_status(child, recheck, pid);
+      __waffle_rp_release_start_status(child);
       return (int)(-ready);
     }
   }
