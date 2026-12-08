@@ -132,12 +132,10 @@ void srandom (unsigned int);
 char *initstate (unsigned int, char *, size_t);
 char *setstate (char *);
 int putenv (char *);
-#ifdef __wasilibc_unmodified_upstream /* WASI has no pseudo-terminals */
 int posix_openpt (int);
 int grantpt (int);
 int unlockpt (int);
 char *ptsname (int);
-#endif
 char *l64a (long);
 long a64l (const char *);
 void setkey (const char *);
@@ -172,9 +170,7 @@ void qsort_r (void *, size_t, size_t, int (*)(const void *, const void *, void *
 #endif
 
 #ifdef _GNU_SOURCE
-#ifdef __wasilibc_unmodified_upstream /* WASI has no pseudo-terminals */
 int ptsname_r(int, char *, size_t);
-#endif
 char *ecvt(double, int, int *, int *);
 char *fcvt(double, int, int *, int *);
 char *gcvt(double, int, char *);

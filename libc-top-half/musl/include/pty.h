@@ -9,7 +9,10 @@ extern "C" {
 #include <sys/ioctl.h>
 
 int openpty(int *, int *, char *, const struct termios *, const struct winsize *);
+int login_tty(int);
+#ifdef __wasilibc_unmodified_upstream /* forkpty waits for fork() */
 int forkpty(int *, char *, const struct termios *, const struct winsize *);
+#endif
 
 #ifdef __cplusplus
 }

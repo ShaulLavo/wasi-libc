@@ -101,6 +101,12 @@ __attribute__((noinline)) void __waffle_init_command_cwd(void) {
 extern void __waffle_abort(void);
 __attribute__((__visibility__("hidden"))) void (*const __waffle_abort_link)(void) = __waffle_abort;
 
+// Pull libc's TTY hooks object when a Waffle command is linked; --gc-sections
+// drops this pointer and any unused runtime_proc.tty_* imports.
+extern int32_t __waffle_tty_ioctl_hook(int32_t fd, uint32_t request, uint32_t arg);
+__attribute__((__visibility__("hidden"))) int32_t (*const __waffle_cwd_tty_hooks_link)(
+    int32_t, uint32_t, uint32_t) = __waffle_tty_ioctl_hook;
+
 // The Waffle profile's hooks (wasi/waffle_posix.h) over runtime_fs. See
 // docs/host-abi.md in the Waffle repository.
 

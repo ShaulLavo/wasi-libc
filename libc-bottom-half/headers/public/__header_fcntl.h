@@ -32,7 +32,12 @@
  */
 #define O_TTY_INIT (0)
 
-#define O_NOCTTY (0)
+/*
+ * O_NOCTTY prevents opening a terminal device from making it the process's
+ * controlling terminal. Carried through Waffle's path_open_mode hook; stock
+ * WASI hosts without that hook fall back to plain Preview 1 path_open.
+ */
+#define O_NOCTTY (0x40000000)
 
 #define O_RDWR (O_RDONLY | O_WRONLY)
 #define O_ACCMODE (O_EXEC | O_RDWR | O_SEARCH)

@@ -26,6 +26,7 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_FILESTAT_EXT_MODE 1u
 #define __WAFFLE_FILESTAT_EXT_OWNER 2u
 #define __WAFFLE_FILESTAT_EXT_BLOCKS 4u
+#define __WAFFLE_OFLAGS_NOCTTY 16u
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.

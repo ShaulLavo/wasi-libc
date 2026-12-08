@@ -82,7 +82,6 @@ list(REMOVE_ITEM globbed_headers
   musl/arch/generic/bits/shm.h
   musl/arch/generic/bits/soundcard.h
   musl/arch/generic/bits/statfs.h
-  musl/arch/generic/bits/termios.h
   musl/arch/generic/bits/vt.h
   musl/include/aio.h
   musl/include/elf.h
@@ -98,7 +97,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/netinet/ether.h
   musl/include/netinet/if_ether.h
   musl/include/paths.h
-  musl/include/pty.h
   musl/include/resolv.h
   musl/include/scsi/scsi.h
   musl/include/scsi/scsi_ioctl.h
@@ -135,7 +133,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/sys/swap.h
   musl/include/sys/syslog.h
   musl/include/sys/sysmacros.h
-  musl/include/sys/termios.h
   musl/include/sys/timerfd.h
   musl/include/sys/ucontext.h
   musl/include/sys/user.h
@@ -143,7 +140,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/sys/vt.h
   musl/include/sys/xattr.h
   musl/include/syslog.h
-  musl/include/termios.h
   musl/include/ucontext.h
   musl/include/ulimit.h
   musl/include/utmp.h
@@ -207,6 +203,17 @@ set(top_half_sources
   musl/src/temp/mkstemp.c
   musl/src/temp/mkstemps.c
   musl/src/temp/mktemp.c
+  musl/src/termios/cfgetospeed.c
+  musl/src/termios/cfmakeraw.c
+  musl/src/termios/cfsetospeed.c
+  musl/src/termios/cfsetspeed.c
+  musl/src/termios/tcflow.c
+  musl/src/termios/tcflush.c
+  musl/src/termios/tcgetattr.c
+  musl/src/termios/tcgetsid.c
+  musl/src/termios/tcsendbreak.c
+  musl/src/termios/tcsetattr.c
+  musl/src/unistd/ctermid.c
   musl/src/fenv/fegetexceptflag.c
   musl/src/fenv/feholdexcept.c
   musl/src/fenv/fenv.c

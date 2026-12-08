@@ -52,6 +52,14 @@ RUNTIME_PROC("poll") extern int32_t __waffle_rp_poll(const void *subscriptions,
 __attribute__((__visibility__("hidden"))) extern void
 __waffle_signal_dispatch(void);
 
+// Pull libc's TTY hooks object when waffle-process.o is linked; --gc-sections
+// drops this pointer and any unused runtime_proc.tty_* imports.
+extern int32_t __waffle_tty_ioctl_hook(int32_t fd, uint32_t request,
+                                       uint32_t arg);
+__attribute__((__visibility__("hidden"))) int32_t (
+    *const __waffle_proc_tty_hooks_link)(int32_t, uint32_t, uint32_t) =
+    __waffle_tty_ioctl_hook;
+
 // runtime_proc flag bits (docs/host-abi.md, "Descriptor flags").
 #define RP_CLOEXEC 1u
 #define RP_DUP_EXACT 2u

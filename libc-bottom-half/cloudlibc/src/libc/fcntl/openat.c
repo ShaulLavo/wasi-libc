@@ -108,17 +108,19 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
   __wasi_rights_t fs_rights_base = max & fsb_cur.fs_rights_inheriting;
   __wasi_rights_t fs_rights_inheriting = fsb_cur.fs_rights_inheriting;
   __wasi_fd_t newfd;
+  __wasi_oflags_t base_oflags = (__wasi_oflags_t)((oflag >> 12) & 0xfff);
+  bool want_noctty = (oflag & O_NOCTTY) != 0;
+  __wasi_oflags_t hook_oflags =
+      base_oflags | (want_noctty ? __WAFFLE_OFLAGS_NOCTTY : 0);
   error = __WASI_ERRNO_NOSYS;
-  if (with_mode && __waffle_path_open_hook)
-    error = __waffle_path_open_hook(fd, lookup_flags, path,
-                                    (oflag >> 12) & 0xfff, fs_rights_base,
-                                    fs_rights_inheriting, fs_flags,
-                                    mode & 07777, &newfd);
+  if ((with_mode || want_noctty) && __waffle_path_open_hook)
+    error = __waffle_path_open_hook(fd, lookup_flags, path, hook_oflags,
+                                    fs_rights_base, fs_rights_inheriting,
+                                    fs_flags, mode & 07777, &newfd);
   if (error == __WASI_ERRNO_NOSYS)
-    error = __wasi_path_open(fd, lookup_flags, path,
-                                   (oflag >> 12) & 0xfff,
-                                   fs_rights_base, fs_rights_inheriting, fs_flags,
-                                   &newfd);
+    error = __wasi_path_open(fd, lookup_flags, path, base_oflags,
+                             fs_rights_base, fs_rights_inheriting, fs_flags,
+                             &newfd);
   if (error != 0) {
     errno = error;
     return -1;
