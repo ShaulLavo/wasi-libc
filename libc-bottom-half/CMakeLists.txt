@@ -197,8 +197,10 @@ if (WASI STREQUAL "p1")
     sources/__waffle_locks_default.c
     sources/__waffle_sockets_default.c
     sources/flock.c
+    sources/waffle_alarm.c
     sources/waffle_chown.c
     sources/waffle_group.c
+    sources/waffle_netdb_stubs.c
   )
 endif()
 

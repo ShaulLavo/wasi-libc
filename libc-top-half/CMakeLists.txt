@@ -147,12 +147,7 @@ list(REMOVE_ITEM globbed_headers
   musl/include/wordexp.h
 )
 
-# Exclude `netdb.h` from all of the p1 targets.
-if(WASI STREQUAL "p1")
-  list(REMOVE_ITEM globbed_headers
-    musl/include/netdb.h
-  )
-endif()
+# Waffle installs netdb.h on p1 alongside its resolver stubs.
 
 foreach(header ${globbed_headers})
   if(${header} MATCHES "^musl/include/")
@@ -494,11 +489,10 @@ list(APPEND top_half_sources
   musl/src/process/posix_spawn_file_actions_init.c
 )
 
-if (NOT (WASI STREQUAL "p1"))
-  list(APPEND top_half_sources
-    musl/src/network/gai_strerror.c
-  )
-endif()
+list(APPEND top_half_sources
+  musl/src/network/gai_strerror.c
+  musl/src/network/hstrerror.c
+)
 
 if (TARGET_TRIPLE MATCHES "wasip1-threads")
   # pthreads functions needed for actual thread support

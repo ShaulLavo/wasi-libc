@@ -122,7 +122,8 @@ int fchdir(int);
 int chdir(const char *);
 char *getcwd(char *, size_t);
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
+/* Declared for Preview 1 where waffle_alarm.c returns 0 (no interval timers). */
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 unsigned alarm(unsigned);
 #endif
 unsigned sleep(unsigned);
