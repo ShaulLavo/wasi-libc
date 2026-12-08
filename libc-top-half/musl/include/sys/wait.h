@@ -17,20 +17,27 @@ typedef enum {
 	P_PIDFD = 3
 } idtype_t;
 
+#ifdef __wasilibc_unmodified_upstream /* Waffle waits for one known child */
 pid_t wait (int *);
+#endif
+/* Waffle's waffle-process.o provides waitpid for a positive pid. */
 pid_t waitpid (pid_t, int *, int );
 
 #if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
  || defined(_BSD_SOURCE)
 #include <signal.h>
+#ifdef __wasilibc_unmodified_upstream /* WASI has no siginfo */
 int waitid (idtype_t, id_t, siginfo_t *, int);
 #endif
+#endif
 
+#ifdef __wasilibc_unmodified_upstream /* Waffle waits for one known child */
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #include <sys/resource.h>
 pid_t wait3 (int *, int, struct rusage *);
 pid_t wait4 (pid_t, int *, int, struct rusage *);
+#endif
 #endif
 
 #define WNOHANG    1

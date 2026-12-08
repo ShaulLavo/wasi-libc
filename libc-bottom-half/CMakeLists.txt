@@ -146,6 +146,7 @@ if (WASI STREQUAL "p1")
     cloudlibc/src/libc/sys/socket/shutdown.c
     sources/accept-wasip1.c
     sources/__waffle_command_cwd_default.c
+    sources/__waffle_process_default.c
   )
 else()
   list(APPEND bottom_half_sources
@@ -251,7 +252,18 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-command-cwd> ${crt_sysroot}/waffle-command-cwd.o
     DEPENDS waffle-command-cwd $<TARGET_OBJECTS:waffle-command-cwd>
   )
-  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o)
+  add_library(waffle-process OBJECT sources/waffle-process.c)
+  target_link_libraries(waffle-process PRIVATE musl-top-half-interface)
+  set_pic(waffle-process)
+  target_compile_options(waffle-process PRIVATE -fvisibility=default -fno-lto)
+  target_include_directories(waffle-process PRIVATE headers/private)
+  target_compile_definitions(waffle-process PRIVATE _WASI_EMULATED_SIGNAL)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-process.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-process> ${crt_sysroot}/waffle-process.o
+    DEPENDS waffle-process $<TARGET_OBJECTS:waffle-process>
+  )
+  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o)
 else()
   set(waffle_startup_objects)
   if (WASI STREQUAL "p2")

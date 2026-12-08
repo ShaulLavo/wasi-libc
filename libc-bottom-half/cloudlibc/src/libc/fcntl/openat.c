@@ -8,6 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#ifdef __wasip1__
+#include <wasi/waffle_process.h>
+#endif
 
 #ifndef __wasip1__
 #include <stddefer.h>
@@ -85,6 +88,15 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
                                  &newfd);
   if (error != 0) {
     errno = error;
+    return -1;
+  }
+  // The guest's descriptor table has one thread, so nothing can spawn or exec
+  // between the open and the flag.
+  if ((oflag & O_CLOEXEC) != 0 &&
+      __waffle_fd_cloexec(newfd, WAFFLE_CLOEXEC_SET) < 0) {
+    int saved = errno;
+    (void)__wasi_fd_close(newfd);
+    errno = saved;
     return -1;
   }
   return newfd;

@@ -220,9 +220,14 @@ int __libc_current_sigrtmax(void);
 #define SIGRTMAX  (__libc_current_sigrtmax())
 #endif
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
+/* Waffle's waffle-process.o provides kill. */
+#ifndef __wasilibc_unmodified_upstream
+#define __NEED_pid_t
+#include <bits/alltypes.h>
+#endif
 int kill(pid_t, int);
 
+#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
 int sigemptyset(sigset_t *);
 int sigfillset(sigset_t *);
 int sigaddset(sigset_t *, int);

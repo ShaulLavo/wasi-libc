@@ -143,7 +143,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/sys/user.h
   musl/include/sys/vfs.h
   musl/include/sys/vt.h
-  musl/include/sys/wait.h
   musl/include/sys/xattr.h
   musl/include/syslog.h
   musl/include/termios.h

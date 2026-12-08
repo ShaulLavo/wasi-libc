@@ -7,6 +7,10 @@
 #include <fcntl.h>
 #include <stdarg.h>
 
+#ifdef __wasip1__
+#include <wasi/waffle_process.h>
+#endif
+
 #ifndef __wasip1__
 #include <stddefer.h>
 #include <wasi/file_utils.h>
@@ -22,12 +26,38 @@ int fcntl(int fildes, int cmd, ...) {
 #endif
 
   switch (cmd) {
+#ifdef __wasip1__
+    case F_GETFD:
+      return __waffle_fd_cloexec(fildes, WAFFLE_CLOEXEC_QUERY);
+    case F_SETFD: {
+      va_list ap;
+      va_start(ap, cmd);
+      int flags = va_arg(ap, int);
+      va_end(ap);
+      int mode = (flags & FD_CLOEXEC) != 0 ? WAFFLE_CLOEXEC_SET
+                                           : WAFFLE_CLOEXEC_CLEAR;
+      return __waffle_fd_cloexec(fildes, mode) < 0 ? -1 : 0;
+    }
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC: {
+      va_list ap;
+      va_start(ap, cmd);
+      int minfd = va_arg(ap, int);
+      va_end(ap);
+      if (minfd < 0) {
+        errno = EINVAL;
+        return -1;
+      }
+      return __waffle_fd_dupfd(fildes, minfd, cmd == F_DUPFD_CLOEXEC);
+    }
+#else
     case F_GETFD:
       // Act as if the close-on-exec flag is always set.
       return FD_CLOEXEC;
     case F_SETFD:
       // The close-on-exec flag is ignored.
       return 0;
+#endif
     case F_GETFL: {
 
 #if defined(__wasip1__)

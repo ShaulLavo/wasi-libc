@@ -21,9 +21,10 @@
 #define O_WRONLY (0x10000000)
 
 /*
- * O_CLOEXEC is defined to be zero, as WASI has no exec-style functions.
+ * O_CLOEXEC sets Waffle's close-on-exec descriptor flag when the program links
+ * waffle-process.o. Stock WASI has no exec, so libc ignores it there.
  */
-#define O_CLOEXEC (0)
+#define O_CLOEXEC (0x20000000)
 
 /*
  * O_TTY_INIT is defined to be zero, meaning that WASI implementations are
