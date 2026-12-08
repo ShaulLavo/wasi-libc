@@ -145,6 +145,7 @@ if (WASI STREQUAL "p1")
     cloudlibc/src/libc/sys/socket/send.c
     cloudlibc/src/libc/sys/socket/shutdown.c
     sources/accept-wasip1.c
+    sources/__waffle_command_cwd_default.c
   )
 else()
   list(APPEND bottom_half_sources
@@ -240,7 +241,19 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:crt1-command> ${crt_sysroot}/crt1-command.o
     DEPENDS crt1-command $<TARGET_OBJECTS:crt1-command>
   )
+  add_library(waffle-command-cwd OBJECT crt/waffle-command-cwd.c)
+  target_link_libraries(waffle-command-cwd PRIVATE musl-top-half-interface)
+  set_pic(waffle-command-cwd)
+  target_compile_options(waffle-command-cwd PRIVATE -fvisibility=default -fno-lto)
+  target_include_directories(waffle-command-cwd PRIVATE headers/private)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-command-cwd.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-command-cwd> ${crt_sysroot}/waffle-command-cwd.o
+    DEPENDS waffle-command-cwd $<TARGET_OBJECTS:waffle-command-cwd>
+  )
+  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o)
 else()
+  set(waffle_startup_objects)
   if (WASI STREQUAL "p2")
     set(world wasi:cli/command@${wasip2-version})
   elseif (WASI STREQUAL "p3")
@@ -292,5 +305,6 @@ add_custom_target(sysroot-startup-objects
     ${crt_sysroot}/crt1-reactor.o
     ${crt_sysroot}/crt1-command.o
     ${crt_sysroot}/crt1.o
+    ${waffle_startup_objects}
 )
 add_dependencies(sysroot sysroot-startup-objects)

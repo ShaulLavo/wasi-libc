@@ -70,6 +70,20 @@ int chdir(const char *path) {
   return 0;
 }
 
+// Installs an already-validated heap-allocated initial cwd string without
+// probing preopens or accessing the filesystem. Keeping this in chdir.o also
+// ensures __wasilibc_find_relpath_alloc is linked for opted-in commands.
+__attribute__((noinline)) void __wasilibc_set_initial_cwd(char *new_cwd) {
+  WEAK_LOCK(__wasilibc_cwd_lock);
+  char *prev_cwd = __wasilibc_cwd;
+  int prev_mallocd = __wasilibc_cwd_mallocd;
+  __wasilibc_cwd = new_cwd;
+  __wasilibc_cwd_mallocd = 1;
+  WEAK_UNLOCK(__wasilibc_cwd_lock);
+  if (prev_mallocd)
+    free(prev_cwd);
+}
+
 // Computes an absolute path for `path` based on the current working directory.
 //
 // The caller must already hold `__wasilibc_cwd_lock`: this function reads the
