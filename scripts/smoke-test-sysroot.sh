@@ -205,12 +205,20 @@ EOF
   "$work/fork.c" "$libdir/waffle-command-cwd.o" "$libdir/waffle-process.o" "$libdir/waffle-fork.o" \
   -lsetjmp -o "$work/fork.wasm"
 fork_info=$(inspect_wasm "$work/fork.wasm")
-for spec in "fork_begin:()->(i32)" "fork_exit:(i32)->(i32)" "fork_restore:()->(i32)"; do
+for spec in \
+  "fork_begin:()->(i32)" \
+  "fork_exit:(i32)->(i32)" \
+  "fork_restore:()->(i32)" \
+  "waitid:(i32,i32,i32,i32)->(i32)"; do
   if ! printf '%s\n' "$fork_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
     echo "FAIL: fork-profile guest missing runtime_proc.$spec import" >&2
     exit 1
   fi
 done
+if printf '%s\n' "$fork_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):'; then
+  echo "FAIL: fork-profile guest still imported retired runtime_proc.wait/wait_pid" >&2
+  exit 1
+fi
 if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   echo "FAIL: fork-profile guest missing Wasm exception tag" >&2
   exit 1
@@ -385,4 +393,41 @@ if ! printf '%s\n' "$sig_info" | grep -Eq '^TAGS=[1-9]'; then
   exit 1
 fi
 
-echo "All 5 Waffle sysroot smoke proofs passed."
+# 6. Process wait/waitpid/waitid/posix_spawn guest: exact waitid & release_start_status
+#    imports and zero retired runtime_proc.wait/wait_pid imports.
+cat > "$work/wait-spawn.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#include <spawn.h>
+#include <sys/wait.h>
+int main(void) {
+  pid_t pid = 0;
+  char *argv[] = {"/bin/true", 0};
+  char *envp[] = {0};
+  (void)posix_spawn(&pid, "/bin/true", 0, 0, argv, envp);
+  siginfo_t si;
+  (void)waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT);
+  int st = 0;
+  (void)waitpid(-1, &st, WNOHANG);
+  (void)wait(&st);
+  return 0;
+}
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/wait-spawn.c" "$libdir/waffle-process.o" -o "$work/wait-spawn.wasm"
+wait_info=$(inspect_wasm "$work/wait-spawn.wasm")
+for spec in \
+  "waitid:(i32,i32,i32,i32)->(i32)" \
+  "start_status:(i32)->(i32)" \
+  "release_start_status:(i32)->(i32)"; do
+  if ! printf '%s\n' "$wait_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
+    echo "FAIL: wait/spawn guest missing runtime_proc.$spec import" >&2
+    exit 1
+  fi
+done
+if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):'; then
+  echo "FAIL: wait/spawn guest still imported retired runtime_proc.wait/wait_pid" >&2
+  exit 1
+fi
+
+echo "All 6 Waffle sysroot smoke proofs passed."
