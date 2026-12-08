@@ -22,6 +22,7 @@
 #define RP_SIGNAL_QUERY 5
 #define RP_SIGNAL_CRITICAL_ENTER 6
 #define RP_SIGNAL_CRITICAL_EXIT 7
+#define RP_SIGNAL_CRITICAL_EXIT_DISPATCH 8
 #define RP_SIGNAL_FLAG_NOCLDSTOP 0x100
 #define RP_SIGNAL_FLAG_NOCLDWAIT 0x200
 
@@ -70,7 +71,6 @@ __attribute__((__visibility__("hidden"))) int __sigaction(
 
 static struct sigaction actions[_NSIG];
 static uint8_t action_set[_NSIG];
-static uint32_t dispatch_non_restart_seq;
 #ifdef __wasm_atomics__
 static uint32_t sigaction_lock;
 #endif
@@ -82,11 +82,7 @@ __waffle_signal_defer_enter(void) {
 
 __attribute__((__visibility__("hidden"))) int
 __waffle_signal_defer_exit(void) {
-  uint32_t before_non_restart = dispatch_non_restart_seq;
-  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
-  uint64_t zero = 0;
-  (void)__waffle_runtime_signal_mask(SIG_UNBLOCK, &zero, NULL);
-  return dispatch_non_restart_seq == before_non_restart ? 1 : 0;
+  return __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT_DISPATCH);
 }
 
 static void lock_sigaction(void) {
@@ -180,6 +176,11 @@ __waffle_signal_dispatch_impl(void) {
     unlock_sigaction();
     __waffle_fork_longjmp();
   }
+  if (mask_rc < 0) {
+    unlock_sigaction();
+    errno = saved_errno;
+    return RP_DISPATCH_NONE;
+  }
 
   if (local_act.sa_flags & SA_RESETHAND) {
     int chld_flags =
@@ -197,7 +198,6 @@ __waffle_signal_dispatch_impl(void) {
   }
 
   unlock_sigaction();
-  if (!(local_act.sa_flags & SA_RESTART)) dispatch_non_restart_seq++;
   __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
 
   if (local_act.sa_flags & SA_SIGINFO) {
@@ -226,6 +226,42 @@ __waffle_signal_dispatch_impl(void) {
          ((local_act.sa_flags & SA_RESTART) ? RP_DISPATCH_SA_RESTART : 0);
 }
 
+static int query_old_action_locked(int sig, struct sigaction *out) {
+  if (action_set[sig]) {
+    *out = actions[sig];
+    return 0;
+  }
+  int disposition = __waffle_runtime_signal(sig, RP_SIGNAL_QUERY);
+  if (disposition < 0) return disposition;
+  memset(out, 0, sizeof *out);
+  out->sa_handler = disposition == RP_SIGNAL_IGNORE ? SIG_IGN : SIG_DFL;
+  return 0;
+}
+
+static int apply_sigaction_locked(int sig, const struct sigaction *sa) {
+  struct sigaction prev_act = actions[sig];
+  uint8_t prev_set = action_set[sig];
+  int mode = kernel_mode(sa->sa_handler);
+  int chld_flags = sig == SIGCHLD ? encode_chld_flags(sa->sa_flags) : 0;
+  int wire_mode = mode | chld_flags;
+  if (mode == RP_SIGNAL_HANDLE) {
+    actions[sig] = *sa;
+    action_set[sig] = 1;
+    int result = __waffle_runtime_signal(sig, wire_mode);
+    if (result < 0) {
+      actions[sig] = prev_act;
+      action_set[sig] = prev_set;
+    }
+    return result;
+  }
+  int result = __waffle_runtime_signal(sig, wire_mode);
+  if (result >= 0) {
+    actions[sig] = *sa;
+    action_set[sig] = 1;
+  }
+  return result;
+}
+
 int __sigaction(int sig, const struct sigaction *restrict sa,
                 struct sigaction *restrict old) {
   // Keep waffle-signal-dispatch.o pulled in whenever sigaction() or signal()
@@ -240,46 +276,15 @@ int __sigaction(int sig, const struct sigaction *restrict sa,
   __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_ENTER);
   lock_sigaction();
 
-  struct sigaction prev_act = actions[sig];
-  uint8_t prev_set = action_set[sig];
   struct sigaction reported;
-
-  if (old) {
-    if (prev_set) {
-      reported = prev_act;
-    } else {
-      int disposition = __waffle_runtime_signal(sig, RP_SIGNAL_QUERY);
-      if (disposition < 0) {
-        unlock_sigaction();
-        __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
-        return fail(disposition);
-      }
-      memset(&reported, 0, sizeof reported);
-      reported.sa_handler = disposition == RP_SIGNAL_IGNORE ? SIG_IGN : SIG_DFL;
-    }
+  int query_rc = old ? query_old_action_locked(sig, &reported) : 0;
+  if (query_rc < 0) {
+    unlock_sigaction();
+    __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
+    return fail(query_rc);
   }
 
-  int result = 0;
-  if (sa) {
-    int mode = kernel_mode(sa->sa_handler);
-    int chld_flags = sig == SIGCHLD ? encode_chld_flags(sa->sa_flags) : 0;
-    int wire_mode = mode | chld_flags;
-    if (mode == RP_SIGNAL_HANDLE) {
-      actions[sig] = *sa;
-      action_set[sig] = 1;
-      result = __waffle_runtime_signal(sig, wire_mode);
-      if (result < 0) {
-        actions[sig] = prev_act;
-        action_set[sig] = prev_set;
-      }
-    } else {
-      result = __waffle_runtime_signal(sig, wire_mode);
-      if (result >= 0) {
-        actions[sig] = *sa;
-        action_set[sig] = 1;
-      }
-    }
-  }
+  int result = sa ? apply_sigaction_locked(sig, sa) : 0;
 
   unlock_sigaction();
   if (result > 0 && __waffle_fork_longjmp) __waffle_fork_longjmp();

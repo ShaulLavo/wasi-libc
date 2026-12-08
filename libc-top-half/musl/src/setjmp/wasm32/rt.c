@@ -82,6 +82,13 @@ __wasm_longjmp(void *env, int val)
         __builtin_wasm_throw(1, arg); /* 1 == C_LONGJMP */
 }
 
+_Noreturn void
+siglongjmp(void *env, int val)
+{
+        __wasm_longjmp(env, val);
+        __builtin_unreachable();
+}
+
 // The `__builtin_wasm_throw` invocation above will reference this symbol which
 // refers to a WebAssembly tag. The tag can't be defined in C but we can define
 // it with inline assembly, so do so here.

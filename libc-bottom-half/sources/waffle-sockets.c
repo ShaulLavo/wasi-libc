@@ -612,12 +612,27 @@ static int compute_iov_total(const struct iovec *iov, int iovlen,
   return 0;
 }
 
-static int socket_has_timeout(int fd, int optname) {
-  struct timeval tv;
-  socklen_t tvlen = sizeof(tv);
-  if (getsockopt(fd, SOL_SOCKET, optname, &tv, &tvlen) != 0)
-    return 0;
-  return tv.tv_sec != 0 || tv.tv_usec != 0;
+static void gather_iovecs(uint8_t *dst, const struct iovec *iov, int iovlen) {
+  size_t offset = 0;
+  for (int i = 0; i < iovlen; i++) {
+    if (iov[i].iov_len == 0)
+      continue;
+    memcpy(dst + offset, iov[i].iov_base, iov[i].iov_len);
+    offset += iov[i].iov_len;
+  }
+}
+
+static void scatter_iovecs(const struct iovec *iov, int iovlen,
+                           const uint8_t *src, size_t rem) {
+  size_t offset = 0;
+  for (int i = 0; i < iovlen && rem > 0; i++) {
+    size_t take = iov[i].iov_len < rem ? iov[i].iov_len : rem;
+    if (take == 0)
+      continue;
+    memcpy(iov[i].iov_base, src + offset, take);
+    offset += take;
+    rem -= take;
+  }
 }
 
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
@@ -642,36 +657,26 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
     return send(fd, "", 0, flags);
   if (msg->msg_iovlen == 1)
     return send(fd, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags);
+  int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
   for (;;) {
     uint8_t stack_buf[MSG_STACK_BUF_LEN];
-    uint8_t *buf = total <= sizeof(stack_buf) ? stack_buf : malloc(total);
-    if (buf == NULL)
-      return fail_ssize(ENOMEM);
-    size_t offset = 0;
-    for (int i = 0; i < msg->msg_iovlen; i++) {
-      if (msg->msg_iov[i].iov_len > 0) {
-        memcpy(buf + offset, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
-        offset += msg->msg_iov[i].iov_len;
-      }
-    }
-    int deferred = (buf != stack_buf) && __waffle_signal_defer_enter &&
-                   __waffle_signal_defer_exit;
-    if (deferred)
+    if (can_defer)
       __waffle_signal_defer_enter();
+    uint8_t *buf = total <= sizeof(stack_buf) ? stack_buf : malloc(total);
+    if (buf == NULL) {
+      if (can_defer)
+        (void)__waffle_signal_defer_exit();
+      return fail_ssize(ENOMEM);
+    }
+    gather_iovecs(buf, msg->msg_iov, msg->msg_iovlen);
     ssize_t n = send_impl(fd, buf, total, flags);
     int saved = errno;
-    if (buf != stack_buf) {
+    if (buf != stack_buf)
       free(buf);
-      errno = saved;
-    }
-    if (deferred) {
-      int restart = __waffle_signal_defer_exit();
-      errno = saved;
-      if (n < 0 && saved == EINTR && restart &&
-          !socket_has_timeout(fd, SO_SNDTIMEO)) {
-        continue;
-      }
-    }
+    int restart = can_defer ? __waffle_signal_defer_exit() : 0;
+    errno = saved;
+    if (n < 0 && saved == EINTR && restart == 1)
+      continue;
     if (n < 0)
       return fail_ssize((uint32_t)saved);
     return n;
@@ -716,59 +721,47 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
     msg->msg_flags = 0;
     return n;
   }
+  int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
   for (;;) {
     struct iovec iov_stack[16];
+    uint8_t stack_buf[MSG_STACK_BUF_LEN];
     int iovlen = msg->msg_iovlen;
+    if (can_defer)
+      __waffle_signal_defer_enter();
     struct iovec *iov_snap =
         iovlen <= 16 ? iov_stack
                      : malloc((size_t)iovlen * sizeof(struct iovec));
-    if (iov_snap == NULL)
+    if (iov_snap == NULL) {
+      if (can_defer)
+        (void)__waffle_signal_defer_exit();
       return fail_ssize(ENOMEM);
+    }
     memcpy(iov_snap, msg->msg_iov, (size_t)iovlen * sizeof(struct iovec));
-    uint8_t stack_buf[MSG_STACK_BUF_LEN];
     uint8_t *buf = total <= sizeof(stack_buf) ? stack_buf : malloc(total);
     if (buf == NULL) {
       if (iov_snap != iov_stack)
         free(iov_snap);
+      if (can_defer)
+        (void)__waffle_signal_defer_exit();
       return fail_ssize(ENOMEM);
     }
-    int deferred = (buf != stack_buf || iov_snap != iov_stack) &&
-                   __waffle_signal_defer_enter && __waffle_signal_defer_exit;
-    if (deferred)
-      __waffle_signal_defer_enter();
     ssize_t n = recv_impl(fd, buf, total, flags);
     int saved = errno;
-    if (n > 0) {
-      size_t rem = (size_t)n;
-      size_t offset = 0;
-      for (int i = 0; i < iovlen && rem > 0; i++) {
-        size_t take = iov_snap[i].iov_len < rem ? iov_snap[i].iov_len : rem;
-        if (take > 0) {
-          memcpy(iov_snap[i].iov_base, buf + offset, take);
-          offset += take;
-          rem -= take;
-        }
-      }
+    if (n >= 0) {
+      if (n > 0)
+        scatter_iovecs(iov_snap, iovlen, buf, (size_t)n);
+      msg->msg_flags = 0;
     }
-    if (buf != stack_buf) {
+    if (buf != stack_buf)
       free(buf);
-      errno = saved;
-    }
-    if (iov_snap != iov_stack) {
+    if (iov_snap != iov_stack)
       free(iov_snap);
-      errno = saved;
-    }
-    if (deferred) {
-      int restart = __waffle_signal_defer_exit();
-      errno = saved;
-      if (n < 0 && saved == EINTR && restart &&
-          !socket_has_timeout(fd, SO_RCVTIMEO)) {
-        continue;
-      }
-    }
+    int restart = can_defer ? __waffle_signal_defer_exit() : 0;
+    errno = saved;
+    if (n < 0 && saved == EINTR && restart == 1)
+      continue;
     if (n < 0)
       return fail_ssize((uint32_t)saved);
-    msg->msg_flags = 0;
     return n;
   }
 }

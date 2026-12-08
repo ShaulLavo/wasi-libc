@@ -110,3 +110,24 @@ int pause(void) {
   int result = check_fork_landing(__waffle_runtime_sigsuspend(0, 0u));
   return fail(result < 0 ? result : -EINTR);
 }
+
+void __waffle_sigsetjmp_save(unsigned long *fl, unsigned long *ss,
+                             unsigned long ss_size, int savemask) {
+  *fl = savemask != 0 ? 1ul : 0ul;
+  if (savemask == 0) return;
+  uint64_t current = 0;
+  if (__waffle_runtime_signal_mask(SIG_SETMASK, 0, &current) >= 0) {
+    memset(ss, 0, (size_t)ss_size);
+    memcpy(ss, &current, sizeof current);
+  }
+}
+
+int __waffle_sigsetjmp_restore(const unsigned long *fl, const unsigned long *ss,
+                               int rc) {
+  if (rc != 0 && *fl != 0) {
+    uint64_t saved = 0;
+    memcpy(&saved, ss, sizeof saved);
+    check_fork_landing(__waffle_runtime_signal_mask(SIG_SETMASK, &saved, 0));
+  }
+  return rc;
+}

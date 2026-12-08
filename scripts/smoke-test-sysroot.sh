@@ -48,6 +48,9 @@ def read_str():
     off += n
     return s
 
+valtypes = {0x7F: "i32", 0x7E: "i64", 0x7D: "f32", 0x7C: "f64", 0x7B: "v128", 0x70: "funcref", 0x6F: "externref"}
+types = []
+func_types = []
 imports = []
 exports = []
 tag_count = 0
@@ -56,15 +59,30 @@ while off < len(data):
     off += 1
     sec_len = read_u32()
     sec_end = off + sec_len
-    if sec_id == 2:
+    if sec_id == 1:
+        count = read_u32()
+        for _ in range(count):
+            form = data[off]; off += 1
+            assert form == 0x60, f"unexpected type form {form:#x}"
+            nparams = read_u32()
+            params = [valtypes.get(data[off + i], hex(data[off + i])) for i in range(nparams)]
+            off += nparams
+            nresults = read_u32()
+            results = [valtypes.get(data[off + i], hex(data[off + i])) for i in range(nresults)]
+            off += nresults
+            types.append(f"({','.join(params)})->({','.join(results)})")
+    elif sec_id == 2:
         count = read_u32()
         for _ in range(count):
             mod = read_str()
             name = read_str()
             kind = data[off]
             off += 1
+            sig = ""
             if kind == 0:
-                read_u32()
+                tidx = read_u32()
+                func_types.append(tidx)
+                sig = ":" + types[tidx]
             elif kind == 1:
                 off += 1
                 flags = data[off]; off += 1
@@ -81,15 +99,20 @@ while off < len(data):
             elif kind == 4:
                 off += 1
                 read_u32()
-            imports.append(f"{mod}.{name}")
+            imports.append(f"{mod}.{name}{sig}")
+    elif sec_id == 3:
+        count = read_u32()
+        for _ in range(count):
+            func_types.append(read_u32())
     elif sec_id == 7:
         count = read_u32()
         for _ in range(count):
             name = read_str()
             kind = data[off]
             off += 1
-            read_u32()
-            exports.append(f"{kind}:{name}")
+            idx = read_u32()
+            sig = ":" + types[func_types[idx]] if kind == 0 else ""
+            exports.append(f"{kind}:{name}{sig}")
     elif sec_id == 13:
         tag_count = read_u32()
     off = sec_end
@@ -121,11 +144,15 @@ if printf '%s\n' "$stock_info" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
   echo "FAIL: stock WASI guest unexpectedly imported runtime_*" >&2
   exit 1
 fi
+if printf '%s\n' "$stock_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
+  echo "FAIL: stock WASI guest unexpectedly exported __waffle_signal_dispatch" >&2
+  exit 1
+fi
 if ! "$objdump" --disassemble-symbols=__wasilibc_populate_preopens "$work/stock.wasm" | grep -q 'call'; then
   echo "FAIL: stock WASI guest missing __wasilibc_populate_preopens" >&2
   exit 1
 fi
-if ! printf '%s\n' "$stock_info" | grep -qx 'IMPORT=wasi_snapshot_preview1.fd_fdstat_get'; then
+if ! printf '%s\n' "$stock_info" | grep -qx 'IMPORT=wasi_snapshot_preview1.fd_fdstat_get:(i32,i32)->(i32)'; then
   echo "FAIL: stock WASI guest missing wasi_snapshot_preview1.fd_fdstat_get import" >&2
   exit 1
 fi
@@ -135,7 +162,7 @@ fi
   -Wl,--max-memory=268435456 "$work/stock.c" "$libdir/waffle-command-cwd.o" \
   -o "$work/command-cwd.wasm"
 cwd_info=$(inspect_wasm "$work/command-cwd.wasm")
-if ! printf '%s\n' "$cwd_info" | grep -qx 'IMPORT=runtime_proc.cwd'; then
+if ! printf '%s\n' "$cwd_info" | grep -qx 'IMPORT=runtime_proc.cwd:(i32,i32)->(i32)'; then
   echo "FAIL: command-cwd guest missing runtime_proc.cwd import" >&2
   exit 1
 fi
@@ -160,9 +187,9 @@ EOF
   "$work/fork.c" "$libdir/waffle-command-cwd.o" "$libdir/waffle-process.o" "$libdir/waffle-fork.o" \
   -lsetjmp -o "$work/fork.wasm"
 fork_info=$(inspect_wasm "$work/fork.wasm")
-for fn in fork_begin fork_exit fork_restore; do
-  if ! printf '%s\n' "$fork_info" | grep -qx "IMPORT=runtime_proc.$fn"; then
-    echo "FAIL: fork-profile guest missing runtime_proc.$fn import" >&2
+for spec in "fork_begin:()->(i32)" "fork_exit:(i32)->(i32)" "fork_restore:()->(i32)"; do
+  if ! printf '%s\n' "$fork_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
+    echo "FAIL: fork-profile guest missing runtime_proc.$spec import" >&2
     exit 1
   fi
 done
@@ -171,7 +198,8 @@ if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   exit 1
 fi
 
-# 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket() keeps runtime_net.socket.
+# 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket()/sendmsg()/recvmsg()
+#    keep runtime_net imports with zero runtime_proc leakage.
 "$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/stock.c" "$libdir/waffle-sockets.o" -o "$work/sockets-unused.wasm"
@@ -182,24 +210,48 @@ fi
 
 cat > "$work/sockets-used.c" <<'EOF'
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 int main(void) {
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fd >= 0) close(fd);
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 1;
+  char a[2] = "ab", b[2] = "cd";
+  struct iovec siov[2] = {{a, 2}, {b, 2}};
+  struct msghdr smsg = {0};
+  smsg.msg_iov = siov;
+  smsg.msg_iovlen = 2;
+  (void)sendmsg(sv[0], &smsg, 0);
+  struct msghdr rmsg = {0};
+  rmsg.msg_iov = siov;
+  rmsg.msg_iovlen = 2;
+  (void)recvmsg(sv[1], &rmsg, 0);
+  close(sv[0]);
+  close(sv[1]);
   return 0;
 }
 EOF
 "$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sockets-used.c" "$libdir/waffle-sockets.o" -o "$work/sockets-used.wasm"
-if ! inspect_wasm "$work/sockets-used.wasm" | grep -qx 'IMPORT=runtime_net.socket'; then
-  echo "FAIL: sockets guest missing runtime_net.socket import" >&2
+sock_info=$(inspect_wasm "$work/sockets-used.wasm")
+if ! printf '%s\n' "$sock_info" | grep -qx 'IMPORT=runtime_net.socketpair:(i32,i32,i32,i32)->(i32)'; then
+  echo "FAIL: sockets guest missing runtime_net.socketpair import" >&2
+  exit 1
+fi
+if printf '%s\n' "$sock_info" | grep -q '^IMPORT=runtime_proc\.'; then
+  echo "FAIL: buffered sockets guest without signals leaked runtime_proc imports" >&2
+  exit 1
+fi
+if printf '%s\n' "$sock_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
+  echo "FAIL: buffered sockets guest without signals exported __waffle_signal_dispatch" >&2
   exit 1
 fi
 
-# 5. Signal dispatch export hygiene under --gc-sections:
-#    - stock, abort-only, and raise-only guests must NOT export __waffle_signal_dispatch or import claim_signal;
-#    - sigaction/sigsuspend guests MUST export __waffle_signal_dispatch and import claim_signal + sigsuspend.
+# 5. Signal dispatch export & exact signature hygiene under --gc-sections:
+#    - abort-only and raise-only guests must NOT export __waffle_signal_dispatch or import claim_signal;
+#    - signal()-only + abort() (without command-cwd) MUST export __waffle_signal_dispatch:()->(i32),
+#      import claim_signal:(i32)->(i32), and resolve __waffle_abort;
+#    - sigaction + sigsuspend + pause + sigsetjmp/siglongjmp MUST carry exact signatures + EH tag.
 cat > "$work/abort-only.c" <<'EOF'
 #include <stdlib.h>
 int main(void) { abort(); }
@@ -208,11 +260,11 @@ EOF
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/abort-only.c" "$libdir/waffle-command-cwd.o" -o "$work/abort-only.wasm"
 abort_info=$(inspect_wasm "$work/abort-only.wasm")
-if printf '%s\n' "$abort_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch$'; then
+if printf '%s\n' "$abort_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
   echo "FAIL: abort-only command unexpectedly exported __waffle_signal_dispatch" >&2
   exit 1
 fi
-if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.claim_signal$'; then
+if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.claim_signal'; then
   echo "FAIL: abort-only command unexpectedly imported runtime_proc.claim_signal" >&2
   exit 1
 fi
@@ -225,23 +277,56 @@ EOF
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/raise-only.c" -o "$work/raise-only.wasm"
 raise_info=$(inspect_wasm "$work/raise-only.wasm")
-if printf '%s\n' "$raise_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch$'; then
+if printf '%s\n' "$raise_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
   echo "FAIL: raise-only guest unexpectedly exported __waffle_signal_dispatch" >&2
   exit 1
 fi
-if printf '%s\n' "$raise_info" | grep -q '^IMPORT=runtime_proc\.claim_signal$'; then
+if printf '%s\n' "$raise_info" | grep -q '^IMPORT=runtime_proc\.claim_signal'; then
   echo "FAIL: raise-only guest unexpectedly imported runtime_proc.claim_signal" >&2
   exit 1
 fi
 
+cat > "$work/signal-func-only.c" <<'EOF'
+#include <signal.h>
+#include <stdlib.h>
+static void on_sig(int s) { (void)s; }
+int main(void) {
+  signal(SIGUSR1, on_sig);
+  abort();
+}
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/signal-func-only.c" -o "$work/signal-func-only.wasm"
+sigfn_info=$(inspect_wasm "$work/signal-func-only.wasm")
+if ! printf '%s\n' "$sigfn_info" | grep -qx 'EXPORT=0:__waffle_signal_dispatch:()->(i32)'; then
+  echo "FAIL: signal()-only guest missing exact __waffle_signal_dispatch:()->(i32) export" >&2
+  exit 1
+fi
+for spec in "signal:(i32,i32)->(i32)" "signal_mask:(i32,i32,i32)->(i32)" "claim_signal:(i32)->(i32)"; do
+  if ! printf '%s\n' "$sigfn_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
+    echo "FAIL: signal()-only guest missing runtime_proc.$spec import" >&2
+    exit 1
+  fi
+done
+if ! "$objdump" --syms "$work/signal-func-only.wasm" 2>/dev/null | grep -q '__waffle_abort' && \
+   ! "$objdump" --disassemble-symbols=abort "$work/signal-func-only.wasm" | grep -q 'call'; then
+  echo "FAIL: signal()-only guest without command-cwd did not resolve __waffle_abort" >&2
+  exit 1
+fi
+
 cat > "$work/sigaction-used.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#include <setjmp.h>
 #include <signal.h>
 #include <unistd.h>
-static void on_sig(int s) { (void)s; }
+static sigjmp_buf jb;
+static void on_sig(int s) { siglongjmp(jb, s); }
 int main(void) {
   struct sigaction sa = {0};
   sa.sa_handler = on_sig;
   sigaction(SIGUSR1, &sa, 0);
+  if (sigsetjmp(jb, 1) != 0) return 0;
   sigset_t empty;
   sigemptyset(&empty);
   sigsuspend(&empty);
@@ -249,18 +334,28 @@ int main(void) {
 }
 EOF
 "$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
-  "$work/sigaction-used.c" -o "$work/sigaction-used.wasm"
+  -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
+  "$work/sigaction-used.c" -lsetjmp -o "$work/sigaction-used.wasm"
 sig_info=$(inspect_wasm "$work/sigaction-used.wasm")
-if ! printf '%s\n' "$sig_info" | grep -qx 'EXPORT=0:__waffle_signal_dispatch'; then
-  echo "FAIL: sigaction guest missing __waffle_signal_dispatch export" >&2
+if ! printf '%s\n' "$sig_info" | grep -qx 'EXPORT=0:__waffle_signal_dispatch:()->(i32)'; then
+  echo "FAIL: sigaction guest missing exact __waffle_signal_dispatch:()->(i32) export" >&2
   exit 1
 fi
-for fn in signal signal_mask claim_signal sigsuspend; do
-  if ! printf '%s\n' "$sig_info" | grep -qx "IMPORT=runtime_proc.$fn"; then
-    echo "FAIL: sigaction/sigsuspend guest missing runtime_proc.$fn import" >&2
+for spec in \
+  "signal:(i32,i32)->(i32)" \
+  "signal_mask:(i32,i32,i32)->(i32)" \
+  "claim_signal:(i32)->(i32)" \
+  "sigsuspend:(i32,i32)->(i32)"; do
+  if ! printf '%s\n' "$sig_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
+    echo "FAIL: sigaction/sigsuspend guest missing runtime_proc.$spec import" >&2
     exit 1
   fi
 done
+if ! printf '%s\n' "$sig_info" | grep -Eq '^TAGS=[1-9]'; then
+  echo "FAIL: sigsetjmp/siglongjmp guest missing Wasm exception tag" >&2
+  exit 1
+fi
 
 echo "All 5 Waffle sysroot smoke proofs passed."
