@@ -396,6 +396,33 @@ int connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
   return rc == 0 ? 0 : fail(rc);
 }
 
+static int accept4_with_addr(int fd, struct sockaddr *restrict addr,
+                             socklen_t *restrict addrlen, int flags) {
+  int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
+  for (;;) {
+    uint8_t wire[WIRE_ADDR_BUF_LEN];
+    uint32_t wire_len = sizeof(wire);
+    uint32_t out_fd = 0;
+    if (can_defer)
+      __waffle_signal_defer_enter();
+    uint32_t rc =
+        __waffle_rn_accept4((uint32_t)fd, wire, &wire_len, (uint32_t)flags, &out_fd);
+    int dec_err = 0;
+    if (rc == 0) {
+      uint32_t clamped = wire_len < sizeof(wire) ? wire_len : sizeof(wire);
+      dec_err = decode_sockaddr(wire, clamped, addr, addrlen);
+    }
+    int restart = can_defer ? __waffle_signal_defer_exit() : 0;
+    if (rc == EINTR && restart == 1)
+      continue;
+    if (rc != 0)
+      return fail(rc);
+    if (dec_err != 0)
+      return fail((uint32_t)dec_err);
+    return (int)out_fd;
+  }
+}
+
 int accept4(int fd, struct sockaddr *restrict addr, socklen_t *restrict addrlen,
             int flags) {
   if (fd < 0)
@@ -408,21 +435,11 @@ int accept4(int fd, struct sockaddr *restrict addr, socklen_t *restrict addrlen,
   }
   if (((uint32_t)flags & ~(uint32_t)(SOCK_NONBLOCK | SOCK_CLOEXEC)) != 0)
     return fail(EINVAL);
-  uint8_t wire[WIRE_ADDR_BUF_LEN];
-  uint32_t wire_len = sizeof(wire);
+  if (addr != NULL)
+    return accept4_with_addr(fd, addr, addrlen, flags);
   uint32_t out_fd = 0;
-  uint32_t rc = __waffle_rn_accept4(
-      (uint32_t)fd, addr != NULL ? wire : NULL,
-      addr != NULL ? &wire_len : NULL, (uint32_t)flags, &out_fd);
-  if (rc != 0)
-    return fail(rc);
-  if (addr != NULL) {
-    uint32_t clamped = wire_len < sizeof(wire) ? wire_len : sizeof(wire);
-    int dec_err = decode_sockaddr(wire, clamped, addr, addrlen);
-    if (dec_err != 0)
-      return fail((uint32_t)dec_err);
-  }
-  return (int)out_fd;
+  uint32_t rc = __waffle_rn_accept4((uint32_t)fd, NULL, NULL, (uint32_t)flags, &out_fd);
+  return rc != 0 ? fail(rc) : (int)out_fd;
 }
 
 int accept(int fd, struct sockaddr *restrict addr,
@@ -573,6 +590,27 @@ ssize_t recv(int fd, void *restrict buffer, size_t length, int flags) {
   return recv_impl(fd, buffer, length, flags);
 }
 
+static ssize_t recvfrom_with_addr(int fd, void *restrict buf, size_t clamped,
+                                  int flags, struct sockaddr *restrict src_addr,
+                                  socklen_t *restrict addrlen) {
+  int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
+  for (;;) {
+    if (can_defer)
+      __waffle_signal_defer_enter();
+    ssize_t n = recv_impl(fd, buf, clamped, flags);
+    int saved = errno;
+    if (n >= 0 && getpeername(fd, src_addr, addrlen) != 0)
+      *addrlen = 0;
+    int restart = can_defer ? __waffle_signal_defer_exit() : 0;
+    errno = saved;
+    if (n < 0 && saved == EINTR && restart == 1)
+      continue;
+    if (n < 0)
+      return fail_ssize((uint32_t)saved);
+    return n;
+  }
+}
+
 ssize_t recvfrom(int fd, void *restrict buf, size_t len, int flags,
                  struct sockaddr *restrict src_addr,
                  socklen_t *restrict addrlen) {
@@ -583,17 +621,9 @@ ssize_t recvfrom(int fd, void *restrict buf, size_t len, int flags,
       return fail_ssize(EFAULT);
   }
   size_t clamped = len > (size_t)SSIZE_MAX ? (size_t)SSIZE_MAX : len;
-  ssize_t n = recv_impl(fd, buf, clamped, flags);
-  if (n < 0)
-    return -1;
-  int saved = errno;
-  if (src_addr != NULL) {
-    if (getpeername(fd, src_addr, addrlen) != 0) {
-      *addrlen = 0;
-      errno = saved;
-    }
-  }
-  return n;
+  if (src_addr != NULL)
+    return recvfrom_with_addr(fd, buf, clamped, flags, src_addr, addrlen);
+  return recv_impl(fd, buf, clamped, flags);
 }
 
 static int compute_iov_total(const struct iovec *iov, int iovlen,
