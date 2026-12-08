@@ -59,10 +59,12 @@ int posix_spawnattr_getsigmask(const posix_spawnattr_t *__restrict, sigset_t *__
 int posix_spawnattr_setsigdefault(posix_spawnattr_t *__restrict, const sigset_t *__restrict);
 int posix_spawnattr_getsigdefault(const posix_spawnattr_t *__restrict, sigset_t *__restrict);
 
+#ifdef __wasilibc_unmodified_upstream /* WASI has no sched_param */
 int posix_spawnattr_setschedparam(posix_spawnattr_t *__restrict, const struct sched_param *__restrict);
 int posix_spawnattr_getschedparam(const posix_spawnattr_t *__restrict, struct sched_param *__restrict);
 int posix_spawnattr_setschedpolicy(posix_spawnattr_t *, int);
 int posix_spawnattr_getschedpolicy(const posix_spawnattr_t *__restrict, int *__restrict);
+#endif
 
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t *);
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *);
@@ -74,6 +76,7 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *, int, int);
 #if defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int);
+int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *, int);
 #endif
 
 #ifdef __cplusplus

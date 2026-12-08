@@ -130,15 +130,18 @@ unsigned sleep(unsigned);
 int pause(void);
 #endif
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no fork/exec */
+#ifdef __wasilibc_unmodified_upstream /* WASI has no fork */
 pid_t fork(void);
 pid_t _Fork(void);
+#endif
+/* Waffle's waffle-process.o provides execve and execvp; libc.a provides the wrappers. */
 int execve(const char *, char *const [], char *const []);
 int execv(const char *, char *const []);
 int execle(const char *, const char *, ...);
 int execl(const char *, const char *, ...);
 int execvp(const char *, char *const []);
 int execlp(const char *, const char *, ...);
+#ifdef __wasilibc_unmodified_upstream /* WASI has no fexecve */
 int fexecve(int, char *const [], char *const []);
 #endif
 _Noreturn void _exit(int);

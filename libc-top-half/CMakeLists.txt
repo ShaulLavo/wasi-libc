@@ -102,7 +102,6 @@ list(REMOVE_ITEM globbed_headers
   musl/include/scsi/scsi_ioctl.h
   musl/include/scsi/sg.h
   musl/include/shadow.h
-  musl/include/spawn.h
   musl/include/sys/acct.h
   musl/include/sys/auxv.h
   musl/include/sys/cachectl.h
@@ -471,6 +470,28 @@ list(APPEND top_half_sources
   musl/src/signal/sigismember.c
   musl/src/signal/signal.c
   musl/src/signal/sigprocmask.c
+  musl/src/process/execl.c
+  musl/src/process/execle.c
+  musl/src/process/execlp.c
+  musl/src/process/execv.c
+  musl/src/process/posix_spawnattr_destroy.c
+  musl/src/process/posix_spawnattr_getflags.c
+  musl/src/process/posix_spawnattr_getpgroup.c
+  musl/src/process/posix_spawnattr_getsigdefault.c
+  musl/src/process/posix_spawnattr_getsigmask.c
+  musl/src/process/posix_spawnattr_init.c
+  musl/src/process/posix_spawnattr_setflags.c
+  musl/src/process/posix_spawnattr_setpgroup.c
+  musl/src/process/posix_spawnattr_setsigdefault.c
+  musl/src/process/posix_spawnattr_setsigmask.c
+  musl/src/process/posix_spawn_file_actions_addchdir.c
+  musl/src/process/posix_spawn_file_actions_addclose.c
+  musl/src/process/posix_spawn_file_actions_addclosefrom.c
+  musl/src/process/posix_spawn_file_actions_adddup2.c
+  musl/src/process/posix_spawn_file_actions_addfchdir.c
+  musl/src/process/posix_spawn_file_actions_addopen.c
+  musl/src/process/posix_spawn_file_actions_destroy.c
+  musl/src/process/posix_spawn_file_actions_init.c
 )
 
 if (NOT (WASI STREQUAL "p1"))
