@@ -59,7 +59,18 @@ __waffle_path_filestat_set_mode_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
                           __wasi_lookupflags_t flags);
+__WAFFLE_HOOK extern __wasi_errno_t __waffle_chdir_hook(const char *path);
+__WAFFLE_HOOK extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used);
 
+extern int __waffle_userspace_cwd;
+int __waffle_kernel_cwd_active(void);
+char *__waffle_getcwd_dup(void);
+__attribute__((__weak__)) extern int
+__waffle_find_relpath_alloc(const char *path, const char **abs_prefix,
+                            char **relative_buf, size_t *relative_buf_len,
+                            int can_realloc);
 int __waffle_chmod(const char *path, mode_t mode, int flag);
 int __waffle_nocwd_fchmodat(int dirfd, const char *path, mode_t mode, int flag);
 int __waffle_nocwd_openat_mode(int dirfd, const char *path, int oflag,

@@ -138,6 +138,15 @@ __attribute__((import_module("runtime_fs"), import_name("path_filestat_set_mode"
 __waffle_runtime_fs_path_filestat_set_mode(uint32_t fd, const char *path, uint32_t path_len,
                                            uint32_t flags, uint32_t mode);
 
+__attribute__((import_module("runtime_fs"), import_name("chdir"))) extern uint32_t
+__waffle_runtime_fs_chdir(const char *path, uint32_t path_len);
+
+__attribute__((import_module("runtime_fs"), import_name("fchdir"))) extern uint32_t
+__waffle_runtime_fs_fchdir(uint32_t fd);
+
+__attribute__((import_module("runtime_fs"), import_name("getcwd"))) extern uint32_t
+__waffle_runtime_fs_getcwd(char *buf, uint32_t capacity, uint32_t *used);
+
 _Static_assert(sizeof(__waffle_filestat_ext_t) == 88, "runtime_fs extended filestat is 88 bytes");
 
 __wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
@@ -186,4 +195,16 @@ __wasi_errno_t __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint3
                                          __wasi_lookupflags_t flags) {
   return (__wasi_errno_t)__waffle_runtime_fs_path_access(
       fd, path, (uint32_t)strlen(path), amode, flags);
+}
+
+__wasi_errno_t __waffle_chdir_hook(const char *path) {
+  return (__wasi_errno_t)__waffle_runtime_fs_chdir(path, (uint32_t)strlen(path));
+}
+
+__wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd) {
+  return (__wasi_errno_t)__waffle_runtime_fs_fchdir(fd);
+}
+
+__wasi_errno_t __waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used) {
+  return (__wasi_errno_t)__waffle_runtime_fs_getcwd(buf, capacity, used);
 }

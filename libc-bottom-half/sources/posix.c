@@ -19,6 +19,10 @@ static int find_relpath2(const char *path, char **relative,
                          size_t *relative_len) {
   // See comments in `preopens.c` for what this trick is doing.
   const char *abs;
+#ifdef __wasip1__
+  if (__waffle_find_relpath_alloc)
+    return __waffle_find_relpath_alloc(path, &abs, relative, relative_len, 1);
+#endif
   if (__wasilibc_find_relpath_alloc)
     return __wasilibc_find_relpath_alloc(path, &abs, relative, relative_len, 1);
   return __wasilibc_find_relpath(path, &abs, relative, *relative_len);
