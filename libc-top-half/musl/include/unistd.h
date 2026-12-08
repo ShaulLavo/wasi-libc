@@ -143,17 +143,15 @@ int fexecve(int, char *const [], char *const []);
 #endif
 _Noreturn void _exit(int);
 
-/* Waffle's waffle-process.o provides getpid and getppid; stock WASI builds
-   link -lwasi-emulated-getpid for a placeholder getpid. */
+/* Waffle's waffle-process.o provides getpid, getppid and process-group/session
+   calls; stock WASI builds link -lwasi-emulated-getpid for a placeholder getpid. */
 pid_t getpid(void);
 pid_t getppid(void);
-#ifdef __wasilibc_unmodified_upstream /* WASI has no getpid etc. */
 pid_t getpgrp(void);
 pid_t getpgid(pid_t);
 int setpgid(pid_t, pid_t);
 pid_t setsid(void);
 pid_t getsid(pid_t);
-#endif
 #ifdef __wasilibc_unmodified_upstream /* WASI has no ttyname */
 char *ttyname(int);
 int ttyname_r(int, char *, size_t);

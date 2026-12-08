@@ -267,9 +267,13 @@ void psignal(int, const char *);
 
 #endif
 
+#if defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+/* Waffle's waffle-process.o provides killpg over runtime_proc.kill_group. */
+int killpg(pid_t, int);
+#endif
+
 #ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
 #if defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
-int killpg(pid_t, int);
 int sigaltstack(const stack_t *__restrict, stack_t *__restrict);
 int sighold(int);
 int sigignore(int);
