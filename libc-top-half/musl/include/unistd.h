@@ -133,6 +133,18 @@ int pause(void);
 #ifdef __wasilibc_unmodified_upstream /* WASI has no fork */
 pid_t fork(void);
 pid_t _Fork(void);
+#elif defined(_WAFFLE_FORK_PROFILE)
+#if !defined(__wasm_exception_handling__) || !defined(__WASM_EXCEPTIONS__)
+#error "Waffle fork profile requires -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false and -lsetjmp"
+#endif
+#include <setjmp.h>
+extern jmp_buf __waffle_fork_jb[2];
+extern int __waffle_fork_jb_free;
+pid_t __waffle_fork(int);
+#define fork() __extension__({ int __waffle_s;                         \
+  if (setjmp(__waffle_fork_jb[__waffle_fork_jb_free])) __waffle_s = 1; \
+  else __waffle_s = 0;                                                 \
+  __waffle_fork(__waffle_s); })
 #endif
 /* Waffle's waffle-process.o provides execve and execvp; libc.a provides the wrappers. */
 int execve(const char *, char *const [], char *const []);

@@ -289,7 +289,21 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-locks> ${crt_sysroot}/waffle-locks.o
     DEPENDS waffle-locks $<TARGET_OBJECTS:waffle-locks>
   )
-  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o)
+  add_library(waffle-fork OBJECT sources/waffle-fork.c)
+  target_link_libraries(waffle-fork PRIVATE musl-top-half-interface)
+  set_pic(waffle-fork)
+  target_compile_options(waffle-fork PRIVATE
+    -fvisibility=default -fno-lto -O2
+    "SHELL:-mllvm -wasm-enable-sjlj"
+    "SHELL:-mllvm -wasm-use-legacy-eh=false"
+  )
+  target_include_directories(waffle-fork PRIVATE headers/private)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-fork.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-fork> ${crt_sysroot}/waffle-fork.o
+    DEPENDS waffle-fork $<TARGET_OBJECTS:waffle-fork>
+  )
+  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o ${crt_sysroot}/waffle-fork.o)
 else()
   set(waffle_startup_objects)
   if (WASI STREQUAL "p2")

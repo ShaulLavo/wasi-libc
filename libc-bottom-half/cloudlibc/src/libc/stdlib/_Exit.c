@@ -6,9 +6,14 @@
 #include <_/cdefs.h>
 #include <stdnoreturn.h>
 #include <unistd.h>
+#if defined(__wasip1__)
+#include <wasi/waffle_fork.h>
+#endif
 
 noreturn void _Exit(int status) {
 #if defined(__wasip1__)
+  if (__waffle_fork_try_exit)
+    __waffle_fork_try_exit(status);
   __wasi_proc_exit(status);
 #elif defined(__wasip2__) || defined(__wasip3__)
   if (status >= 0 && status <= 255)

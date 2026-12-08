@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <wasi/waffle_fork.h>
 #include <wasi/waffle_process.h>
 #include "../../libc-top-half/musl/src/process/fdop.h"
 
@@ -187,7 +188,24 @@ static int kill_group_dispatch(int32_t pgid, int sig) {
   return 0;
 }
 
+static int valid_kill_signal(int sig) {
+  return sig == 0 || (sig >= 1 && sig < _NSIG && (sig < 32 || sig > 33));
+}
+
 int kill(pid_t pid, int sig) {
+  if (__waffle_fork_is_child && __waffle_fork_is_child()) {
+    if (pid != 0 && pid != __waffle_rp_process_id()) {
+      errno = EPERM;
+      return -1;
+    }
+    if (!valid_kill_signal(sig)) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (sig == 0)
+      return 0;
+    return raise(sig);
+  }
   if (pid == 0)
     return kill_group_dispatch(0, sig);
   // Signalling every process the caller may signal has no Waffle route yet.
@@ -779,6 +797,8 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
     return -1;
   }
   int32_t res = __waffle_rp_exec(buf.data, (uint32_t)buf.len);
+  if (res > 0 && __waffle_fork_longjmp)
+    __waffle_fork_longjmp();
   free(buf.data);
   if (res < 0)
     return fail(res);
