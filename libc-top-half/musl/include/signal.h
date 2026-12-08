@@ -246,9 +246,9 @@ int sigaction(int, const struct sigaction *__restrict, struct sigaction *__restr
 int sigpending(sigset_t *);
 /* Waffle's mask is per process; images that call these are single-threaded. */
 int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
+int sigsuspend(const sigset_t *);
 
 #ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
-int sigsuspend(const sigset_t *);
 int sigwait(const sigset_t *__restrict, int *__restrict);
 int sigwaitinfo(const sigset_t *__restrict, siginfo_t *__restrict);
 int sigtimedwait(const sigset_t *__restrict, siginfo_t *__restrict, const struct timespec *__restrict);

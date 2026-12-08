@@ -33,6 +33,16 @@ typedef struct __jmp_buf_tag {
 typedef jmp_buf sigjmp_buf;
 int sigsetjmp (sigjmp_buf, int) __setjmp_attr;
 _Noreturn void siglongjmp (sigjmp_buf, int);
+#if defined(__wasm_exception_handling__)
+void __waffle_sigsetjmp_save(unsigned long *, unsigned long *, unsigned long, int);
+int __waffle_sigsetjmp_restore(const unsigned long *, const unsigned long *, int);
+#define sigsetjmp(env, savemask) \
+	__extension__ ({ \
+		struct __jmp_buf_tag *__waffle_jb = (env); \
+		__waffle_sigsetjmp_save(&__waffle_jb->__fl, __waffle_jb->__ss, sizeof __waffle_jb->__ss, (savemask)); \
+		__waffle_sigsetjmp_restore(&__waffle_jb->__fl, __waffle_jb->__ss, setjmp(__waffle_jb)); \
+	})
+#endif
 #endif
 
 #if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \

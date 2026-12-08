@@ -1,15 +1,13 @@
-// Signal dispositions, the signal mask and handler dispatch over Waffle's kernel.
+// Linearizable sigaction() table and host-invoked signal dispatch prelude over
+// Waffle's kernel.
 //
-// The kernel owns each signal's disposition, its pending delivery and whether the process
-// mask blocks it; sigaction reads the disposition back from it, so one inherited across exec
-// is reported. libc keeps only the handler data, since the kernel cannot call into the image:
-// it dequeues deliverable handled signals through `runtime_proc.signal(0, 0)` and runs them
-// before sigprocmask, pthread_sigmask, raise, self-kill, and EINTR I/O calls return.
-// WebAssembly has no preemption, so an asynchronous signal reaches a handler only at those calls.
-// The mask is per process; images that call these functions are single-threaded.
+// One shared implementation owns actions[], action_set[], sigaction_lock,
+// sigaction() and the dispatch prelude invoked by waffle-signal-dispatch.o's
+// exported __waffle_signal_dispatch() -> i32 thunk.
 
 #include <errno.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <wasi/waffle_fork.h>
@@ -17,39 +15,95 @@
 #define WAFFLE_IMPORT(name) \
   __attribute__((__import_module__("runtime_proc"), __import_name__(#name)))
 
-// mode 0 default, 1 ignore, 2 handle, 3 raise, 5 read the disposition (0, 1 or 2);
-// signal(0, 0) dequeues a handled delivery.
+// runtime_proc.signal modes and SIGCHLD flag bits (bits 8..9).
+#define RP_SIGNAL_DEFAULT 0
+#define RP_SIGNAL_IGNORE 1
+#define RP_SIGNAL_HANDLE 2
+#define RP_SIGNAL_QUERY 5
+#define RP_SIGNAL_CRITICAL_ENTER 6
+#define RP_SIGNAL_CRITICAL_EXIT 7
+#define RP_SIGNAL_CRITICAL_EXIT_DISPATCH 8
+#define RP_SIGNAL_FLAG_NOCLDSTOP 0x100
+#define RP_SIGNAL_FLAG_NOCLDWAIT 0x200
+
+// runtime_proc.signal_mask NO_DISPATCH flag bit (used inside the dispatch
+// prelude so the host drains remaining pending signals iteratively).
+#define RP_SIGMASK_NO_DISPATCH 0x100
+
+// Return bits of __waffle_signal_dispatch() -> i32.
+#define RP_DISPATCH_NONE 0
+#define RP_DISPATCH_RAN 1
+#define RP_DISPATCH_SA_RESTART 2
+
+struct waffle_raw_siginfo {
+  int32_t code;
+  int32_t pid;
+  int32_t status;
+  uint32_t val_lo;
+  uint32_t val_hi;
+  int32_t overrun;
+};
+
+_Static_assert(sizeof(struct waffle_raw_siginfo) == 24,
+               "waffle_raw_siginfo must be 24 bytes");
+
 WAFFLE_IMPORT(signal) int __waffle_runtime_signal(int signal, int mode);
-// sigprocmask over 64-bit sets, bit `signal - 1`; a null set only reads the mask.
 WAFFLE_IMPORT(signal_mask)
 int __waffle_runtime_signal_mask(int how, const uint64_t *set, uint64_t *old);
-// The signals that are both blocked and pending.
-WAFFLE_IMPORT(signal_pending) int __waffle_runtime_signal_pending(uint64_t *set);
+WAFFLE_IMPORT(claim_signal)
+int __waffle_runtime_claim_signal(struct waffle_raw_siginfo *out_info);
 
-__attribute__((__visibility__("hidden"))) int __sigaction(int, const struct sigaction *,
-                                                          struct sigaction *);
+// Defined in waffle-signal-dispatch.c. Referenced from __sigaction() so linking
+// sigaction() or signal() pulls the exported __waffle_signal_dispatch thunk
+// from libc.a without pulling it for stock WASI or abort()-only binaries.
+extern int32_t __waffle_signal_dispatch(void);
+static int32_t (*const __waffle_signal_dispatch_anchor)(void) =
+    __waffle_signal_dispatch;
+
+// Pull waffle-abort.o whenever a program links sigaction() or signal() so
+// abort() resolves __waffle_abort even without waffle-command-cwd.o.
+extern void __waffle_abort(void);
+__attribute__((__visibility__("hidden"))) void (*const __waffle_signal_abort_link)(void) =
+    __waffle_abort;
+
+__attribute__((__visibility__("hidden"))) int __sigaction(
+    int, const struct sigaction *, struct sigaction *);
 
 static struct sigaction actions[_NSIG];
+static uint8_t action_set[_NSIG];
+#ifdef __wasm_atomics__
+static uint32_t sigaction_lock;
+#endif
 
-// Function pointer 1 is valid on wasm, so SIG_IGN and SIG_ERR name these instead. Neither is
-// ever called as a handler.
-void __SIG_IGN(int sig) { (void)sig; }
-void __SIG_ERR(int sig) {
-  (void)sig;
-  __builtin_trap();
+__attribute__((__visibility__("hidden"))) void
+__waffle_signal_defer_enter(void) {
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_ENTER);
+}
+
+__attribute__((__visibility__("hidden"))) int
+__waffle_signal_defer_exit(void) {
+  return __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT_DISPATCH);
+}
+
+static void lock_sigaction(void) {
+#ifdef __wasm_atomics__
+  while (__atomic_exchange_n(&sigaction_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+    __builtin_wasm_memory_atomic_wait32((int32_t *)&sigaction_lock, 1, -1);
+  }
+#endif
+}
+
+static void unlock_sigaction(void) {
+#ifdef __wasm_atomics__
+  __atomic_store_n(&sigaction_lock, 0u, __ATOMIC_RELEASE);
+  __builtin_wasm_memory_atomic_notify((int32_t *)&sigaction_lock, 1u);
+#endif
 }
 
 static int fail(int result) {
   if (result >= 0) return result;
   errno = -result;
   return -1;
-}
-
-// Child-mode terminal signal/mask imports return +1 to latch a pending parent landing.
-// Every terminal-capable raw import routes through this helper before any further import.
-static int check_fork_landing(int rc) {
-  if (rc > 0 && __waffle_fork_longjmp) __waffle_fork_longjmp();
-  return rc;
 }
 
 static int valid_signal(int sig) {
@@ -62,120 +116,185 @@ static uint64_t low_bits(const sigset_t *set) {
   return bits;
 }
 
-static void store_bits(sigset_t *set, uint64_t bits) {
-  memset(set, 0, sizeof *set);
-  memcpy(set, &bits, sizeof bits);
-}
-
 static int kernel_mode(void (*handler)(int)) {
-  if (handler == SIG_DFL) return 0;
-  if (handler == SIG_IGN) return 1;
-  return 2;
+  if (handler == SIG_DFL) return RP_SIGNAL_DEFAULT;
+  if (handler == SIG_IGN) return RP_SIGNAL_IGNORE;
+  return RP_SIGNAL_HANDLE;
 }
 
-static void run_handler(int sig) {
-  struct sigaction action = actions[sig];
-  if (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN) return;
-  uint64_t block = low_bits(&action.sa_mask);
-  if (!(action.sa_flags & SA_NODEFER)) block |= UINT64_C(1) << (sig - 1);
-  uint64_t old;
-  check_fork_landing(__waffle_runtime_signal_mask(SIG_BLOCK, &block, &old));
-  // Reset only once the handler mask holds: another delivery of this signal that arrived after
-  // the dequeue then stays pending until the mask is restored, instead of ending the process
-  // before this handler runs.
-  if (action.sa_flags & SA_RESETHAND) {
-    actions[sig].sa_handler = SIG_DFL;
-    actions[sig].sa_flags &= ~SA_SIGINFO;
-    check_fork_landing(__waffle_runtime_signal(sig, 0));
+static int encode_chld_flags(int sa_flags) {
+  int flags = 0;
+  if (sa_flags & SA_NOCLDSTOP) flags |= RP_SIGNAL_FLAG_NOCLDSTOP;
+  if (sa_flags & SA_NOCLDWAIT) flags |= RP_SIGNAL_FLAG_NOCLDWAIT;
+  return flags;
+}
+
+__attribute__((__visibility__("hidden"))) void
+__waffle_signal_reset_abort(void) {
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_ENTER);
+  lock_sigaction();
+  memset(&actions[SIGABRT], 0, sizeof actions[SIGABRT]);
+  actions[SIGABRT].sa_handler = SIG_DFL;
+  action_set[SIGABRT] = 1;
+  unlock_sigaction();
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
+}
+
+// Host-invoked signal dispatch prelude. The host enters criticalDepth before
+// calling __waffle_signal_dispatch() and restores it in try/finally on normal
+// return or longjmp/siglongjmp unwind.
+__attribute__((__visibility__("hidden"))) int32_t
+__waffle_signal_dispatch_impl(void) {
+  int saved_errno = errno;
+  struct waffle_raw_siginfo raw;
+  memset(&raw, 0, sizeof raw);
+
+  lock_sigaction();
+  int sig = __waffle_runtime_claim_signal(&raw);
+  if (sig <= 0 || sig >= _NSIG) {
+    unlock_sigaction();
+    errno = saved_errno;
+    return RP_DISPATCH_NONE;
   }
-  if (action.sa_flags & SA_SIGINFO) {
+
+  struct sigaction local_act = actions[sig];
+  // Defensive guard if a non-cooperating guest installed HANDLE directly via
+  // runtime_proc.signal without going through sigaction().
+  if (local_act.sa_handler == SIG_DFL || local_act.sa_handler == SIG_IGN ||
+      local_act.sa_handler == NULL) {
+    unlock_sigaction();
+    errno = saved_errno;
+    return RP_DISPATCH_NONE;
+  }
+
+  uint64_t block = low_bits(&local_act.sa_mask);
+  if (!(local_act.sa_flags & SA_NODEFER)) block |= UINT64_C(1) << (sig - 1);
+  uint64_t old_mask = 0;
+  int mask_rc = __waffle_runtime_signal_mask(SIG_BLOCK | RP_SIGMASK_NO_DISPATCH,
+                                             &block, &old_mask);
+  if (mask_rc > 0 && __waffle_fork_longjmp) {
+    unlock_sigaction();
+    __waffle_fork_longjmp();
+  }
+  if (mask_rc < 0) {
+    unlock_sigaction();
+    errno = saved_errno;
+    return RP_DISPATCH_NONE;
+  }
+
+  if (local_act.sa_flags & SA_RESETHAND) {
+    int chld_flags =
+        sig == SIGCHLD ? encode_chld_flags(local_act.sa_flags) : 0;
+    int reset_rc =
+        __waffle_runtime_signal(sig, RP_SIGNAL_DEFAULT | chld_flags);
+    if (reset_rc > 0 && __waffle_fork_longjmp) {
+      unlock_sigaction();
+      __waffle_fork_longjmp();
+    }
+    if (reset_rc >= 0) {
+      actions[sig].sa_handler = SIG_DFL;
+      actions[sig].sa_flags &= ~SA_RESETHAND;
+    }
+  }
+
+  unlock_sigaction();
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
+
+  if (local_act.sa_flags & SA_SIGINFO) {
     siginfo_t info;
     memset(&info, 0, sizeof info);
     info.si_signo = sig;
-    info.si_code = SI_USER;
-    action.sa_sigaction(sig, &info, 0);
+    info.si_code = raw.code;
+    if (raw.code == SI_TIMER) {
+      info.si_overrun = raw.overrun;
+      info.si_int = (int)raw.val_lo;
+    } else {
+      info.si_pid = raw.pid;
+      info.si_status = raw.status;
+    }
+    local_act.sa_sigaction(sig, &info, NULL);
   } else {
-    action.sa_handler(sig);
+    local_act.sa_handler(sig);
   }
-  // Restoring the mask may unblock a pending terminating signal, which ends the process here.
-  check_fork_landing(__waffle_runtime_signal_mask(SIG_SETMASK, &old, 0));
+
+  int restore_rc = __waffle_runtime_signal_mask(
+      SIG_SETMASK | RP_SIGMASK_NO_DISPATCH, &old_mask, NULL);
+  if (restore_rc > 0 && __waffle_fork_longjmp) __waffle_fork_longjmp();
+
+  errno = saved_errno;
+  return RP_DISPATCH_RAN |
+         ((local_act.sa_flags & SA_RESTART) ? RP_DISPATCH_SA_RESTART : 0);
 }
 
-// Run every handled signal that is pending and not blocked. Exported hidden so
-// waffle-process.c:kill() can dispatch deliverable handled signals on self-kill.
-__attribute__((__visibility__("hidden"))) void __waffle_signal_dispatch(void) {
-  for (int sig; (sig = __waffle_runtime_signal(0, 0)) > 0;) run_handler(sig);
+static int query_old_action_locked(int sig, struct sigaction *out) {
+  if (action_set[sig]) {
+    *out = actions[sig];
+    return 0;
+  }
+  int disposition = __waffle_runtime_signal(sig, RP_SIGNAL_QUERY);
+  if (disposition < 0) return disposition;
+  memset(out, 0, sizeof *out);
+  out->sa_handler = disposition == RP_SIGNAL_IGNORE ? SIG_IGN : SIG_DFL;
+  return 0;
 }
 
-int __sigaction(int sig, const struct sigaction *restrict sa, struct sigaction *restrict old) {
+static int apply_sigaction_locked(int sig, const struct sigaction *sa) {
+  struct sigaction prev_act = actions[sig];
+  uint8_t prev_set = action_set[sig];
+  int mode = kernel_mode(sa->sa_handler);
+  int chld_flags = sig == SIGCHLD ? encode_chld_flags(sa->sa_flags) : 0;
+  int wire_mode = mode | chld_flags;
+  if (mode == RP_SIGNAL_HANDLE) {
+    actions[sig] = *sa;
+    action_set[sig] = 1;
+    int result = __waffle_runtime_signal(sig, wire_mode);
+    if (result < 0) {
+      actions[sig] = prev_act;
+      action_set[sig] = prev_set;
+    }
+    return result;
+  }
+  int result = __waffle_runtime_signal(sig, wire_mode);
+  if (result >= 0) {
+    actions[sig] = *sa;
+    action_set[sig] = 1;
+  }
+  return result;
+}
+
+int __sigaction(int sig, const struct sigaction *restrict sa,
+                struct sigaction *restrict old) {
+  // Keep waffle-signal-dispatch.o and waffle-abort.o pulled in whenever
+  // sigaction() or signal() is linked (including under --gc-sections).
+  (void)*(int32_t (*const volatile *)(void))&__waffle_signal_dispatch_anchor;
+  (void)*(void (*const volatile *)(void))&__waffle_signal_abort_link;
+
   if (!valid_signal(sig) || (sa && (sig == SIGKILL || sig == SIGSTOP))) {
     errno = EINVAL;
     return -1;
   }
-  struct sigaction previous = actions[sig];
-  int disposition = __waffle_runtime_signal(sig, 5);
-  if (disposition < 0) return fail(disposition);
-  // A disposition this image did not install, such as one inherited across exec, has no
-  // handler data here.
-  if (disposition != kernel_mode(previous.sa_handler)) {
-    memset(&previous, 0, sizeof previous);
-    previous.sa_handler = disposition == 1 ? SIG_IGN : SIG_DFL;
+
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_ENTER);
+  lock_sigaction();
+
+  struct sigaction reported;
+  int query_rc = old ? query_old_action_locked(sig, &reported) : 0;
+  if (query_rc < 0) {
+    unlock_sigaction();
+    __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
+    return fail(query_rc);
   }
-  if (sa) {
-    actions[sig] = *sa;
-    int result = check_fork_landing(__waffle_runtime_signal(sig, kernel_mode(sa->sa_handler)));
-    if (result < 0) {
-      actions[sig] = previous;
-      return fail(result);
-    }
-  }
-  if (old) *old = previous;
-  return 0;
-}
 
-extern __typeof(__sigaction) sigaction __attribute__((__weak__, __alias__("__sigaction")));
+  int result = sa ? apply_sigaction_locked(sig, sa) : 0;
 
-int pthread_sigmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
-  if (set && how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) return EINVAL;
-  uint64_t bits = set ? low_bits(set) : 0, previous;
-  int result = check_fork_landing(__waffle_runtime_signal_mask(how, set ? &bits : 0, &previous));
-  if (result < 0) return -result;
-  if (old) store_bits(old, previous);
-  // Deliver every handled signal this change unblocked before returning.
-  __waffle_signal_dispatch();
-  return 0;
-}
+  unlock_sigaction();
+  if (result > 0 && __waffle_fork_longjmp) __waffle_fork_longjmp();
+  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
 
-int sigpending(sigset_t *set) {
-  uint64_t bits;
-  int result = __waffle_runtime_signal_pending(&bits);
   if (result < 0) return fail(result);
-  store_bits(set, bits);
+  if (old) *old = reported;
   return 0;
 }
 
-int raise(int sig) {
-  if (!valid_signal(sig)) {
-    errno = EINVAL;
-    return -1;
-  }
-  // A terminating default ends the process inside the call. A handled signal runs here.
-  int result = check_fork_landing(__waffle_runtime_signal(sig, 3));
-  if (result < 0) return fail(result);
-  __waffle_signal_dispatch();
-  return 0;
-}
-
-// abort() calls this when the program is a Waffle command, whose waffle-command-cwd.o references
-// it, or links any signal call; otherwise abort traps. As musl's
-// abort.c: raise SIGABRT, then, if a handler returned or SIGABRT was blocked or ignored,
-// block every signal, restore SIGABRT's default, raise it again and unblock it.
-void __waffle_abort(void) {
-  raise(SIGABRT);
-  uint64_t all = ~UINT64_C(0), abrt = UINT64_C(1) << (SIGABRT - 1);
-  check_fork_landing(__waffle_runtime_signal_mask(SIG_BLOCK, &all, 0));
-  actions[SIGABRT].sa_handler = SIG_DFL;
-  check_fork_landing(__waffle_runtime_signal(SIGABRT, 0));
-  check_fork_landing(__waffle_runtime_signal(SIGABRT, 3));
-  check_fork_landing(__waffle_runtime_signal_mask(SIG_UNBLOCK, &abrt, 0));
-}
+extern __typeof(__sigaction) sigaction
+    __attribute__((__weak__, __alias__("__sigaction")));

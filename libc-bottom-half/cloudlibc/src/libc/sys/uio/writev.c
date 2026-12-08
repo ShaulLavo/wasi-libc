@@ -15,8 +15,7 @@
 #endif
 
 #ifdef __wasip1__
-__attribute__((__weak__, __visibility__("hidden"))) extern void
-__waffle_signal_dispatch(void);
+#include <wasi/waffle_fork.h>
 #endif
 
 #ifdef __wasip1__
@@ -47,25 +46,10 @@ ssize_t writev(int fildes, const struct iovec *iov, int iovcnt) {
   __wasi_errno_t error = __wasi_fd_write(
       fildes, (const __wasi_ciovec_t *)iov, iovcnt, &bytes_written);
   if (error != 0) {
-    if ((error == EINTR || error == EPIPE) && __waffle_signal_dispatch)
-      __waffle_signal_dispatch();
+    if (error == EPIPE && __waffle_fork_check_pipe_landing)
+      __waffle_fork_check_pipe_landing(EPIPE);
     errno = error;
     return -1;
-  }
-  if (__waffle_signal_dispatch) {
-    size_t requested = 0;
-    for (int i = 0; i < iovcnt; i++) {
-      if (iov[i].iov_len > (size_t)-1 - requested) {
-        requested = (size_t)-1;
-        break;
-      }
-      requested += iov[i].iov_len;
-    }
-    if (bytes_written < requested) {
-      int saved = errno;
-      __waffle_signal_dispatch();
-      errno = saved;
-    }
   }
   return bytes_written;
 #elif defined(__wasip2__) || defined(__wasip3__)
