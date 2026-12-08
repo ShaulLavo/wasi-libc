@@ -6,6 +6,11 @@
 #include <unistd.h>
 #include <wasi/api.h>
 
+#ifdef __wasip1__
+__attribute__((__weak__, __visibility__("hidden"))) extern void
+__waffle_signal_dispatch(void);
+#endif
+
 #ifndef __wasip1__
 #include <stddefer.h>
 #include <wasi/descriptor_table.h>
@@ -22,8 +27,15 @@ ssize_t write(int fildes, const void *buf, size_t nbyte) {
   __wasi_errno_t error =
       __wasi_fd_write(fildes, &iov, 1, &bytes_written);
   if (error != 0) {
+    if ((error == EINTR || error == EPIPE) && __waffle_signal_dispatch)
+      __waffle_signal_dispatch();
     errno = error == ENOTCAPABLE ? EBADF : error;
     return -1;
+  }
+  if (bytes_written < nbyte && __waffle_signal_dispatch) {
+    int saved = errno;
+    __waffle_signal_dispatch();
+    errno = saved;
   }
   return bytes_written;
 #else

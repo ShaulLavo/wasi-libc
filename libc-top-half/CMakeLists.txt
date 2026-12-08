@@ -436,10 +436,22 @@ list(REMOVE_ITEM globbed_sources
   musl/src/stdio/tempnam.c
   musl/src/stdio/tmpfile.c
   musl/src/stdio/tmpnam.c
-  musl/src/string/strsignal.c
 )
 
 list(APPEND top_half_sources ${globbed_sources})
+
+# musl's signal sets, adapted to reserve only signals 32 and 33, and the calls built on Waffle's
+# sigaction and sigprocmask, unchanged from musl.
+list(APPEND top_half_sources
+  musl/src/signal/psignal.c
+  musl/src/signal/sigaddset.c
+  musl/src/signal/sigdelset.c
+  musl/src/signal/sigemptyset.c
+  musl/src/signal/sigfillset.c
+  musl/src/signal/sigismember.c
+  musl/src/signal/signal.c
+  musl/src/signal/sigprocmask.c
+)
 
 if (NOT (WASI STREQUAL "p1"))
   list(APPEND top_half_sources

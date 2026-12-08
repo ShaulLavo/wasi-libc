@@ -1,7 +1,7 @@
 #ifndef __wasilibc___typedef_sigset_t_h
 #define __wasilibc___typedef_sigset_t_h
 
-/* TODO: This is just a placeholder for now. Keep this in sync with musl. */
-typedef unsigned char sigset_t;
+/* musl's layout: bit `signal - 1` of a 1024-bit set. */
+typedef struct __sigset_t { unsigned long __bits[128/sizeof(long)]; } sigset_t;
 
 #endif

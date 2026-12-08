@@ -90,3 +90,9 @@ __attribute__((noinline)) void __waffle_init_command_cwd(void) {
   buf[ulen] = '\0';
   __wasilibc_set_initial_cwd(buf);
 }
+
+// A Waffle command ends abort() with SIGABRT. This reference pulls libc's signal object, whose
+// __waffle_abort resolves abort's weak hook. Nothing reads it, so the linker drops it again, and
+// the signal imports stay only when the program reaches abort() or a signal call.
+extern void __waffle_abort(void);
+__attribute__((__visibility__("hidden"))) void (*const __waffle_abort_link)(void) = __waffle_abort;

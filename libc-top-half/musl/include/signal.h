@@ -1,7 +1,3 @@
-#ifndef _WASI_EMULATED_SIGNAL
-#error "wasm lacks signal support; to enable minimal signal emulation, \
-compile with -D_WASI_EMULATED_SIGNAL and link with -lwasi-emulated-signal"
-#else
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 
@@ -31,6 +27,17 @@ extern "C" {
 #define __NEED_sigset_t
 
 #include <bits/alltypes.h>
+#else
+/* Waffle implements the signal mask and sigaction over its kernel. */
+#define __NEED_size_t
+#define __NEED_pid_t
+#define __NEED_uid_t
+#define __NEED_pthread_t
+#define __NEED_clock_t
+#define __NEED_sigset_t
+
+#include <bits/alltypes.h>
+#endif
 
 #define SIG_BLOCK     0
 #define SIG_UNBLOCK   1
@@ -47,7 +54,6 @@ extern "C" {
 #define SI_KERNEL 128
 
 typedef struct sigaltstack stack_t;
-#endif
 
 #endif
 
@@ -57,8 +63,9 @@ typedef struct sigaltstack stack_t;
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
  || defined(_BSD_SOURCE)
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no sigaction */
+#ifdef __wasilibc_unmodified_upstream /* 2 is a valid function pointer on wasm */
 #define SIG_HOLD ((void (*)(int)) 2)
+#endif
 
 #define FPE_INTDIV 1
 #define FPE_INTOVF 2
@@ -188,6 +195,7 @@ struct sigaction {
 #define SA_UNSUPPORTED 0x00000400
 #define SA_EXPOSE_TAGBITS 0x00000800
 
+#ifdef __wasilibc_unmodified_upstream /* WASI has no sigevent */
 struct sigevent {
 	union sigval sigev_value;
 	int sigev_signo;
@@ -227,7 +235,6 @@ int __libc_current_sigrtmax(void);
 #endif
 int kill(pid_t, int);
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
 int sigemptyset(sigset_t *);
 int sigfillset(sigset_t *);
 int sigaddset(sigset_t *, int);
@@ -235,9 +242,13 @@ int sigdelset(sigset_t *, int);
 int sigismember(const sigset_t *, int);
 
 int sigprocmask(int, const sigset_t *__restrict, sigset_t *__restrict);
-int sigsuspend(const sigset_t *);
 int sigaction(int, const struct sigaction *__restrict, struct sigaction *__restrict);
 int sigpending(sigset_t *);
+/* Waffle's mask is per process; images that call these are single-threaded. */
+int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
+
+#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
+int sigsuspend(const sigset_t *);
 int sigwait(const sigset_t *__restrict, int *__restrict);
 int sigwaitinfo(const sigset_t *__restrict, siginfo_t *__restrict);
 int sigtimedwait(const sigset_t *__restrict, siginfo_t *__restrict, const struct timespec *__restrict);
@@ -340,5 +351,4 @@ __REDIR(sigtimedwait, __sigtimedwait_time64);
 }
 #endif
 
-#endif
 #endif

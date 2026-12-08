@@ -6,6 +6,11 @@
 #include <errno.h>
 #include <unistd.h>
 
+#ifdef __wasip1__
+__attribute__((__weak__, __visibility__("hidden"))) extern void
+__waffle_signal_dispatch(void);
+#endif
+
 #ifndef __wasip1__
 #include <stddefer.h>
 #include <wasi/descriptor_table.h>
@@ -21,8 +26,15 @@ ssize_t read(int fildes, void *buf, size_t nbyte) {
   size_t bytes_read;
   __wasi_errno_t error = __wasi_fd_read(fildes, &iov, 1, &bytes_read);
   if (error != 0) {
+    if (error == EINTR && __waffle_signal_dispatch)
+      __waffle_signal_dispatch();
     errno = error == ENOTCAPABLE ? EBADF : error;
     return -1;
+  }
+  if (bytes_read < nbyte && __waffle_signal_dispatch) {
+    int saved = errno;
+    __waffle_signal_dispatch();
+    errno = saved;
   }
   return bytes_read;
 #else
