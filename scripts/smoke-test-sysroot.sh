@@ -49,6 +49,7 @@ def read_str():
     return s
 
 imports = []
+exports = []
 tag_count = 0
 while off < len(data):
     sec_id = data[off]
@@ -81,6 +82,14 @@ while off < len(data):
                 off += 1
                 read_u32()
             imports.append(f"{mod}.{name}")
+    elif sec_id == 7:
+        count = read_u32()
+        for _ in range(count):
+            name = read_str()
+            kind = data[off]
+            off += 1
+            read_u32()
+            exports.append(f"{kind}:{name}")
     elif sec_id == 13:
         tag_count = read_u32()
     off = sec_end
@@ -88,6 +97,8 @@ while off < len(data):
 print(f"TAGS={tag_count}")
 for imp in imports:
     print(f"IMPORT={imp}")
+for exp in exports:
+    print(f"EXPORT={exp}")
 PY
 }
 
@@ -186,4 +197,70 @@ if ! inspect_wasm "$work/sockets-used.wasm" | grep -qx 'IMPORT=runtime_net.socke
   exit 1
 fi
 
-echo "All 4 Waffle sysroot smoke proofs passed."
+# 5. Signal dispatch export hygiene under --gc-sections:
+#    - stock, abort-only, and raise-only guests must NOT export __waffle_signal_dispatch or import claim_signal;
+#    - sigaction/sigsuspend guests MUST export __waffle_signal_dispatch and import claim_signal + sigsuspend.
+cat > "$work/abort-only.c" <<'EOF'
+#include <stdlib.h>
+int main(void) { abort(); }
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/abort-only.c" "$libdir/waffle-command-cwd.o" -o "$work/abort-only.wasm"
+abort_info=$(inspect_wasm "$work/abort-only.wasm")
+if printf '%s\n' "$abort_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch$'; then
+  echo "FAIL: abort-only command unexpectedly exported __waffle_signal_dispatch" >&2
+  exit 1
+fi
+if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.claim_signal$'; then
+  echo "FAIL: abort-only command unexpectedly imported runtime_proc.claim_signal" >&2
+  exit 1
+fi
+
+cat > "$work/raise-only.c" <<'EOF'
+#include <signal.h>
+int main(void) { return raise(SIGTERM); }
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/raise-only.c" -o "$work/raise-only.wasm"
+raise_info=$(inspect_wasm "$work/raise-only.wasm")
+if printf '%s\n' "$raise_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch$'; then
+  echo "FAIL: raise-only guest unexpectedly exported __waffle_signal_dispatch" >&2
+  exit 1
+fi
+if printf '%s\n' "$raise_info" | grep -q '^IMPORT=runtime_proc\.claim_signal$'; then
+  echo "FAIL: raise-only guest unexpectedly imported runtime_proc.claim_signal" >&2
+  exit 1
+fi
+
+cat > "$work/sigaction-used.c" <<'EOF'
+#include <signal.h>
+#include <unistd.h>
+static void on_sig(int s) { (void)s; }
+int main(void) {
+  struct sigaction sa = {0};
+  sa.sa_handler = on_sig;
+  sigaction(SIGUSR1, &sa, 0);
+  sigset_t empty;
+  sigemptyset(&empty);
+  sigsuspend(&empty);
+  return pause();
+}
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/sigaction-used.c" -o "$work/sigaction-used.wasm"
+sig_info=$(inspect_wasm "$work/sigaction-used.wasm")
+if ! printf '%s\n' "$sig_info" | grep -qx 'EXPORT=0:__waffle_signal_dispatch'; then
+  echo "FAIL: sigaction guest missing __waffle_signal_dispatch export" >&2
+  exit 1
+fi
+for fn in signal signal_mask claim_signal sigsuspend; do
+  if ! printf '%s\n' "$sig_info" | grep -qx "IMPORT=runtime_proc.$fn"; then
+    echo "FAIL: sigaction/sigsuspend guest missing runtime_proc.$fn import" >&2
+    exit 1
+  fi
+done
+
+echo "All 5 Waffle sysroot smoke proofs passed."

@@ -14,9 +14,6 @@
 #include <stdint.h>
 #include <wasi/waffle_tty.h>
 
-__attribute__((__weak__, __visibility__("hidden"))) extern void
-__waffle_signal_dispatch(void);
-
 static int waffle_tty_ioctl(int fd, uint32_t req, uint32_t arg) {
   if (!__waffle_tty_ioctl_hook) {
     errno = ENOTTY;
@@ -24,8 +21,6 @@ static int waffle_tty_ioctl(int fd, uint32_t req, uint32_t arg) {
   }
   int32_t res = __waffle_tty_ioctl_hook(fd, req, arg);
   if (res < 0) {
-    if (res == -EINTR && __waffle_signal_dispatch)
-      __waffle_signal_dispatch();
     errno = -res;
     return -1;
   }
@@ -80,8 +75,6 @@ int ioctl(int fildes, int request, ...) {
         if (tty_res == 0)
           return 0;
         if (tty_res != -ENOTTY && tty_res != -ENOSYS) {
-          if (tty_res == -EINTR && __waffle_signal_dispatch)
-            __waffle_signal_dispatch();
           errno = -tty_res;
           return -1;
         }

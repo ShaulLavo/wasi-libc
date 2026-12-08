@@ -12,6 +12,7 @@
 __WAFFLE_FORK_HOOK extern _Noreturn void __waffle_fork_longjmp(void);
 __WAFFLE_FORK_HOOK extern void __waffle_fork_try_exit(int status);
 __WAFFLE_FORK_HOOK extern int __waffle_fork_is_child(void);
+__WAFFLE_FORK_HOOK extern void __waffle_fork_check_pipe_landing(int err);
 
 #undef __WAFFLE_FORK_HOOK
 #endif

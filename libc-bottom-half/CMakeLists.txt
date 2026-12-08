@@ -135,6 +135,9 @@ set(bottom_half_sources
   sources/reallocarray.c
   sources/sbrk.c
   sources/truncate.c
+  sources/waffle-abort.c
+  sources/waffle-signal-dispatch.c
+  sources/waffle-signal-ops.c
   sources/waffle-signal.c
   sources/__cabi_realloc_wrapper.S
 )
@@ -215,6 +218,8 @@ set_source_files_properties(sources/wasip2.c PROPERTIES
   COMPILE_OPTIONS -fvisibility=hidden)
 set_source_files_properties(sources/wasip3.c PROPERTIES
   COMPILE_OPTIONS -fvisibility=hidden)
+set_source_files_properties(sources/waffle-signal-ops.c PROPERTIES
+  COMPILE_OPTIONS -ffunction-sections)
 
 add_object_library(bottom-half ${bottom_half_sources})
 foreach(obj bottom-half-shared bottom-half-static)

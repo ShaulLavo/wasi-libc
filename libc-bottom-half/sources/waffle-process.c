@@ -43,8 +43,6 @@ RUNTIME_PROC("getpgid") extern int32_t __waffle_rp_getpgid(int32_t pid);
 RUNTIME_PROC("getsid") extern int32_t __waffle_rp_getsid(int32_t pid);
 RUNTIME_PROC("probe_process") extern int32_t
     __waffle_rp_probe_process(int32_t pid);
-RUNTIME_PROC("signal") extern int32_t __waffle_rp_signal(int32_t signal,
-                                                         int32_t mode);
 RUNTIME_PROC("wait_pid") extern int32_t
     __waffle_rp_wait_pid(int32_t pid, uint32_t flags, void *out);
 RUNTIME_PROC("poll") extern int32_t __waffle_rp_poll(const void *subscriptions,
@@ -59,12 +57,6 @@ RUNTIME_PROC("exec") extern int32_t __waffle_rp_exec(const char *json,
 RUNTIME_PROC("start_status") extern int32_t
     __waffle_rp_start_status(int32_t pid);
 
-// Defined in waffle-signal.c (libc.a). Strong reference ensures kill() pulls
-// in signal dispatch regardless of link order and runs deliverable handled
-// signals after a self-kill, matching Linux.
-__attribute__((__visibility__("hidden"))) extern void
-__waffle_signal_dispatch(void);
-
 // Pull libc's TTY hooks object when waffle-process.o is linked; --gc-sections
 // drops this pointer and any unused runtime_proc.tty_* imports.
 extern int32_t __waffle_tty_ioctl_hook(int32_t fd, uint32_t request,
@@ -76,8 +68,6 @@ __attribute__((__visibility__("hidden"))) int32_t (
 // runtime_proc flag bits (docs/host-abi.md, "Descriptor flags").
 #define RP_CLOEXEC 1u
 #define RP_DUP_EXACT 2u
-// runtime_proc.signal mode 4 checks for a selected fatal outcome.
-#define RP_SIGNAL_CHECK_FATAL 4
 // runtime_proc.poll subscription kinds.
 #define RP_POLL_CHILD 2u
 #define RP_POLL_CHILD_START 6u
@@ -179,12 +169,8 @@ static int kill_group_dispatch(int32_t pgid, int sig) {
   int32_t result = __waffle_rp_kill_group(pgid, sig);
   if (result < 0)
     return fail(result);
-  // A fatal or handled group signal reaching the caller takes effect before
-  // returning, matching Linux.
-  if (sig != 0) {
-    __waffle_rp_signal(0, RP_SIGNAL_CHECK_FATAL);
-    __waffle_signal_dispatch();
-  }
+  // The host checks fatal outcomes and dispatches handled signals targeting the
+  // caller inside runtime_proc.kill_group before returning.
   return 0;
 }
 
@@ -223,12 +209,8 @@ int kill(pid_t pid, int sig) {
       sig == 0 ? __waffle_rp_probe_process(pid) : __waffle_rp_kill(pid, sig);
   if (result < 0)
     return fail(result);
-  // A fatal or handled signal to the caller takes effect before kill returns,
-  // as on Linux.
-  if (sig != 0 && pid == __waffle_rp_process_id()) {
-    __waffle_rp_signal(0, RP_SIGNAL_CHECK_FATAL);
-    __waffle_signal_dispatch();
-  }
+  // The host checks fatal outcomes and dispatches handled signals targeting the
+  // caller inside runtime_proc.kill before returning.
   return 0;
 }
 
@@ -585,30 +567,21 @@ static uint64_t sigset_low_bits(const sigset_t *set) {
   return bits;
 }
 
-static void dispatch_pending_signals(void) {
-  __waffle_rp_signal(0, RP_SIGNAL_CHECK_FATAL);
-  __waffle_signal_dispatch();
-}
-
 static void reap_failed_spawn(int32_t child) {
   for (;;) {
     struct wait_result wr;
     int32_t waited = __waffle_rp_wait_pid(child, 0, &wr);
     if (waited == 0)
       return;
-    if (waited == -EINTR) {
-      dispatch_pending_signals();
+    if (waited == -EINTR)
       continue;
-    }
     if (waited != -EAGAIN)
       return;
     struct poll_subscription sub = {RP_POLL_CHILD, (uint32_t)child, 0};
     struct poll_event ev;
     int32_t ready = __waffle_rp_poll(&sub, 1u, -1, &ev);
-    if (ready == 0 || ready == -EINTR) {
-      dispatch_pending_signals();
+    if (ready == 0 || ready == -EINTR)
       continue;
-    }
     if (ready < 0)
       return;
   }
@@ -698,10 +671,8 @@ static int spawn_with_cwd(pid_t *restrict pid, const char *restrict path,
     struct poll_subscription sub = {RP_POLL_CHILD_START, (uint32_t)child, 0};
     struct poll_event ev;
     int32_t ready = __waffle_rp_poll(&sub, 1u, -1, &ev);
-    if (ready == 0 || ready == -EINTR) {
-      dispatch_pending_signals();
+    if (ready == 0 || ready == -EINTR)
       continue;
-    }
     if (ready < 0) {
       int32_t recheck = __waffle_rp_start_status(child);
       if (recheck == 0 || recheck == -ECANCELED) {
