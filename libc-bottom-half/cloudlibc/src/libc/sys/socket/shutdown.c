@@ -11,7 +11,7 @@
 static_assert(SHUT_RD == __WASI_SDFLAGS_RD, "Value mismatch");
 static_assert(SHUT_WR == __WASI_SDFLAGS_WR, "Value mismatch");
 
-int shutdown(int socket, int how) {
+__attribute__((__weak__)) int shutdown(int socket, int how) {
   // Validate shutdown flags.
   if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) {
     errno = EINVAL;

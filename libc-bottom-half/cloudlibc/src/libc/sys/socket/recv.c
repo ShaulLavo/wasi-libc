@@ -12,7 +12,8 @@
 static_assert(MSG_PEEK == __WASI_RIFLAGS_RECV_PEEK, "Value mismatch");
 static_assert(MSG_WAITALL == __WASI_RIFLAGS_RECV_WAITALL, "Value mismatch");
 
-ssize_t recv(int socket, void *restrict buffer, size_t length, int flags) {
+__attribute__((__weak__)) ssize_t recv(int socket, void *restrict buffer,
+                                       size_t length, int flags) {
   // Validate flags.
   if ((flags & ~(MSG_PEEK | MSG_WAITALL)) != 0) {
     errno = EOPNOTSUPP;

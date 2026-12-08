@@ -8,7 +8,8 @@
 #include <wasi/api.h>
 #include <errno.h>
 
-ssize_t send(int socket, const void *buffer, size_t length, int flags) {
+__attribute__((__weak__)) ssize_t send(int socket, const void *buffer,
+                                       size_t length, int flags) {
   // This implementation does not support any flags.
   if (flags != 0) {
     errno = EOPNOTSUPP;

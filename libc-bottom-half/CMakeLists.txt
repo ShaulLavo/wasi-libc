@@ -195,6 +195,7 @@ endif()
 if (WASI STREQUAL "p1")
   list(APPEND bottom_half_sources
     sources/__waffle_locks_default.c
+    sources/__waffle_sockets_default.c
     sources/flock.c
     sources/waffle_chown.c
     sources/waffle_group.c
@@ -303,7 +304,17 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-fork> ${crt_sysroot}/waffle-fork.o
     DEPENDS waffle-fork $<TARGET_OBJECTS:waffle-fork>
   )
-  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o ${crt_sysroot}/waffle-fork.o)
+  add_library(waffle-sockets OBJECT sources/waffle-sockets.c)
+  target_link_libraries(waffle-sockets PRIVATE musl-top-half-interface)
+  set_pic(waffle-sockets)
+  target_compile_options(waffle-sockets PRIVATE -fvisibility=default -fno-lto -ffunction-sections)
+  target_include_directories(waffle-sockets PRIVATE headers/private)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-sockets.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-sockets> ${crt_sysroot}/waffle-sockets.o
+    DEPENDS waffle-sockets $<TARGET_OBJECTS:waffle-sockets>
+  )
+  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o ${crt_sysroot}/waffle-fork.o ${crt_sysroot}/waffle-sockets.o)
 else()
   set(waffle_startup_objects)
   if (WASI STREQUAL "p2")

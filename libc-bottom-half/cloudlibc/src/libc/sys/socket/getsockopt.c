@@ -8,8 +8,9 @@
 #include <errno.h>
 #include <string.h>
 
-int getsockopt(int socket, int level, int option_name,
-               void *restrict option_value, socklen_t *restrict option_len) {
+__attribute__((__weak__)) int getsockopt(int socket, int level, int option_name,
+                                         void *restrict option_value,
+                                         socklen_t *restrict option_len) {
   // Only support SOL_SOCKET options for now.
   if (level != SOL_SOCKET) {
     errno = ENOPROTOOPT;

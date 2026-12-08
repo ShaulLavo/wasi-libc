@@ -7,8 +7,8 @@
 #include <string.h>
 #include <wasi/api.h>
 
-int accept(int socket, struct sockaddr *restrict addr,
-           socklen_t *restrict addrlen) {
+__attribute__((__weak__)) int accept(int socket, struct sockaddr *restrict addr,
+                                     socklen_t *restrict addrlen) {
   int ret = -1;
 
   __wasi_errno_t error = __wasi_sock_accept(socket, 0, &ret);
@@ -32,8 +32,8 @@ int accept(int socket, struct sockaddr *restrict addr,
   return ret;
 }
 
-int accept4(int socket, struct sockaddr *restrict addr,
-            socklen_t *restrict addrlen, int flags) {
+__attribute__((__weak__)) int accept4(int socket, struct sockaddr *restrict addr,
+                                      socklen_t *restrict addrlen, int flags) {
   int ret = -1;
 
   if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
