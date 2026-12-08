@@ -250,20 +250,45 @@ struct poll_event {
   uint32_t flags;
 };
 
+static int decode_waitid_target(idtype_t idtype, id_t id, int32_t *raw_id) {
+  switch (idtype) {
+  case P_ALL:
+    *raw_id = 0;
+    return 0;
+  case P_PID:
+    if (id == 0 || id > (id_t)INT32_MAX)
+      return -EINVAL;
+    *raw_id = (int32_t)id;
+    return 0;
+  case P_PGID:
+    if (id > (id_t)INT32_MAX)
+      return -EINVAL;
+    *raw_id = (int32_t)id;
+    return 0;
+  default:
+    return -EINVAL;
+  }
+}
+
 int waitid(idtype_t idtype, id_t id, siginfo_t *infop, int options) {
-  int32_t raw_id = idtype == P_ALL ? 0 : (int32_t)id;
+  int32_t raw_id = 0;
+  int target_err = decode_waitid_target(idtype, id, &raw_id);
+  if (target_err < 0)
+    return fail(target_err);
   struct waffle_waitid_result raw;
   int32_t rc = __waffle_rp_waitid((int32_t)idtype, raw_id, options, &raw);
   if (rc < 0)
     return fail(rc);
-  if (infop != NULL) {
-    memset(infop, 0, sizeof *infop);
-    infop->si_signo = raw.signo;
-    infop->si_code = raw.code;
-    infop->si_pid = raw.pid;
-    infop->si_uid = (uid_t)raw.uid;
-    infop->si_status = raw.status;
-  }
+  if (infop == NULL)
+    return 0;
+  memset(infop, 0, sizeof *infop);
+  if (raw.pid == 0)
+    return 0;
+  infop->si_signo = raw.signo;
+  infop->si_code = raw.code;
+  infop->si_pid = raw.pid;
+  infop->si_uid = (uid_t)raw.uid;
+  infop->si_status = raw.status;
   return 0;
 }
 
@@ -295,22 +320,18 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     errno = EINVAL;
     return -1;
   }
-  int32_t idtype;
-  int32_t id;
+  if (pid == INT_MIN) {
+    errno = ECHILD;
+    return -1;
+  }
+  int32_t idtype = P_PGID;
+  int32_t id = 0;
   if (pid > 0) {
     idtype = P_PID;
     id = (int32_t)pid;
   } else if (pid == -1) {
     idtype = P_ALL;
-    id = 0;
-  } else if (pid == 0) {
-    idtype = P_PGID;
-    id = 0;
-  } else if (pid == INT_MIN) {
-    errno = ECHILD;
-    return -1;
-  } else {
-    idtype = P_PGID;
+  } else if (pid < -1) {
     id = (int32_t)(-pid);
   }
   int32_t wait_options =
