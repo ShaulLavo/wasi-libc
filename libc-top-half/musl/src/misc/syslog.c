@@ -1,10 +1,14 @@
 #include <stdarg.h>
+#ifdef __wasilibc_unmodified_upstream /* Waffle has no syslog daemon */
 #include <sys/socket.h>
+#endif
 #include <stdio.h>
 #include <unistd.h>
 #include <syslog.h>
 #include <time.h>
+#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
 #include <signal.h>
+#endif
 #include <string.h>
 #if defined(__wasilibc_unmodified_upstream) || defined(_REENTRANT)
 #include <pthread.h>
@@ -15,13 +19,21 @@
 #include "fork_impl.h"
 #include "locale_impl.h"
 
+#ifdef __wasilibc_unmodified_upstream
 static volatile int lock[1];
+#else
+DECLARE_WEAK_LOCK(lock, static);
+#define LOCK(x) WEAK_LOCK(x)
+#define UNLOCK(x) WEAK_UNLOCK(x)
+#endif
 static char log_ident[32];
 static int log_opt;
 static int log_facility = LOG_USER;
 static int log_mask = 0xff;
 static int log_fd = -1;
+#ifdef __wasilibc_unmodified_upstream
 volatile int *const __syslog_lockptr = lock;
+#endif
 
 int setlogmask(int maskpri)
 {
@@ -32,6 +44,7 @@ int setlogmask(int maskpri)
 	return ret;
 }
 
+#ifdef __wasilibc_unmodified_upstream /* Waffle has no syslog daemon */
 static const struct {
 	short sun_family;
 	char sun_path[9];
@@ -39,6 +52,11 @@ static const struct {
 	AF_UNIX,
 	"/dev/log"
 };
+#else
+/* getpid comes from Waffle's process object or wasi-emulated-getpid; without
+   either, LOG_PID reports no pid. */
+extern pid_t getpid(void) __attribute__((__weak__));
+#endif
 
 void closelog(void)
 {
@@ -57,8 +75,10 @@ void closelog(void)
 
 static void __openlog()
 {
+#ifdef __wasilibc_unmodified_upstream /* Waffle has no syslog daemon */
 	log_fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0);
 	if (log_fd >= 0) connect(log_fd, (void *)&log_addr, sizeof log_addr);
+#endif
 }
 
 void openlog(const char *ident, int opt, int facility)
@@ -87,10 +107,12 @@ void openlog(const char *ident, int opt, int facility)
 #endif
 }
 
+#ifdef __wasilibc_unmodified_upstream /* Waffle has no syslog daemon */
 static int is_lost_conn(int e)
 {
 	return e==ECONNREFUSED || e==ECONNRESET || e==ENOTCONN || e==EPIPE;
 }
+#endif
 
 static void _vsyslog(int priority, const char *message, va_list ap)
 {
@@ -112,7 +134,11 @@ static void _vsyslog(int priority, const char *message, va_list ap)
 	gmtime_r(&now, &tm);
 	strftime_l(timebuf, sizeof timebuf, "%b %e %T", &tm, C_LOCALE);
 
+#ifdef __wasilibc_unmodified_upstream
 	pid = (log_opt & LOG_PID) ? getpid() : 0;
+#else
+	pid = (log_opt & LOG_PID) && getpid ? getpid() : 0;
+#endif
 	l = snprintf(buf, sizeof buf, "<%d>%s %n%s%s%.0d%s: ",
 		priority, timebuf, &hlen, log_ident, "["+!pid, pid, "]"+!pid);
 	errno = errno_save;
@@ -121,10 +147,15 @@ static void _vsyslog(int priority, const char *message, va_list ap)
 		if (l2 >= sizeof buf - l) l = sizeof buf - 1;
 		else l += l2;
 		if (buf[l-1] != '\n') buf[l++] = '\n';
+#ifdef __wasilibc_unmodified_upstream /* Waffle has no syslog daemon */
 		if (send(log_fd, buf, l, 0) < 0 && (!is_lost_conn(errno)
 		    || connect(log_fd, (void *)&log_addr, sizeof log_addr) < 0
 		    || send(log_fd, buf, l, 0) < 0)
 		    && (log_opt & LOG_CONS)) {
+#else
+		/* Every message fails to reach a daemon, as when /dev/log is absent. */
+		if (log_opt & LOG_CONS) {
+#endif
 			fd = open("/dev/console", O_WRONLY|O_NOCTTY|O_CLOEXEC);
 			if (fd >= 0) {
 				dprintf(fd, "%.*s", l-hlen, buf+hlen);

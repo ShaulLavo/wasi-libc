@@ -430,6 +430,22 @@ static void __tzset()
 
 weak_alias(__tzset, tzset);
 #else
+/* Waffle: there are no timezone tables, so the zone is always UTC and tzset
+   has nothing to load. */
+long  __timezone = 0;
+int   __daylight = 0;
+char *__tzname[2] = { (char *)__utc, (char *)__utc };
+
+weak_alias(__timezone, timezone);
+weak_alias(__daylight, daylight);
+weak_alias(__tzname, tzname);
+
+static void __tzset()
+{
+}
+
+weak_alias(__tzset, tzset);
+
 void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
 {
 	// Minimalist implementation for now.

@@ -186,6 +186,16 @@ if (WASI STREQUAL "p3")
   )
 endif()
 
+# Waffle: the group database and ownership calls for its single principal.
+if (WASI STREQUAL "p1")
+  list(APPEND bottom_half_sources
+    sources/__waffle_locks_default.c
+    sources/flock.c
+    sources/waffle_chown.c
+    sources/waffle_group.c
+  )
+endif()
+
 if (HAVE_WASM_LIBCALL_THREAD_CONTEXT)
   list(APPEND bottom_half_sources sources/__wasm_task_hook.S
     sources/wasip3_tls.c)
@@ -264,7 +274,17 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-process> ${crt_sysroot}/waffle-process.o
     DEPENDS waffle-process $<TARGET_OBJECTS:waffle-process>
   )
-  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o)
+  add_library(waffle-locks OBJECT sources/waffle-locks.c)
+  target_link_libraries(waffle-locks PRIVATE musl-top-half-interface)
+  set_pic(waffle-locks)
+  target_compile_options(waffle-locks PRIVATE -fvisibility=default -fno-lto)
+  target_include_directories(waffle-locks PRIVATE headers/private)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-locks.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-locks> ${crt_sysroot}/waffle-locks.o
+    DEPENDS waffle-locks $<TARGET_OBJECTS:waffle-locks>
+  )
+  set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o)
 else()
   set(waffle_startup_objects)
   if (WASI STREQUAL "p2")

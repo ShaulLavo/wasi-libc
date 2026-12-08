@@ -42,6 +42,10 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
       ~(__WASI_RIGHTS_FD_DATASYNC | __WASI_RIGHTS_FD_READ |
         __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_ALLOCATE |
         __WASI_RIGHTS_FD_READDIR | __WASI_RIGHTS_FD_FILESTAT_SET_SIZE);
+  // Linux's O_RDONLY is 0, and code written for it passes no access mode
+  // bits at all for a read-only open. Treat access mode 0 as O_RDONLY.
+  if ((oflag & O_ACCMODE) == 0)
+    oflag |= O_RDONLY;
   switch (oflag & O_ACCMODE) {
     case O_RDONLY:
     case O_RDWR:

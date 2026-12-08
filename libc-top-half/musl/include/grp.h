@@ -10,7 +10,7 @@ extern "C" {
 #define __NEED_size_t
 #define __NEED_gid_t
 
-#ifdef _GNU_SOURCE
+#if defined(_GNU_SOURCE) && defined(__wasilibc_unmodified_upstream)
 #define __NEED_FILE
 #endif
 
@@ -35,9 +35,11 @@ void           endgrent(void);
 void           setgrent(void);
 #endif
 
+#ifdef __wasilibc_unmodified_upstream /* Waffle's group database is built in */
 #ifdef _GNU_SOURCE
 struct group  *fgetgrent(FILE *);
 int putgrent(const struct group *, FILE *);
+#endif
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)

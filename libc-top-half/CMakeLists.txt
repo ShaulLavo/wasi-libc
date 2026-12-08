@@ -174,6 +174,13 @@ foreach(header ${globbed_headers})
   add_sysroot_header(${header} ${dst})
 endforeach()
 
+# Waffle installs these headers, which upstream leaves out, and provides what
+# they declare (see the Waffle patch).
+add_sysroot_header(musl/include/grp.h grp.h)
+add_sysroot_header(musl/include/paths.h paths.h)
+add_sysroot_header(musl/include/syslog.h syslog.h)
+add_sysroot_header(musl/include/sys/syslog.h sys/syslog.h)
+
 # =============================================================================
 # Object libraries for in-tree source files
 #
@@ -220,6 +227,7 @@ set(top_half_sources
   musl/src/misc/getsubopt.c
   musl/src/misc/nftw.c
   musl/src/misc/realpath.c
+  musl/src/misc/syslog.c
   musl/src/misc/uname.c
   musl/src/network/htonl.c
   musl/src/network/htons.c

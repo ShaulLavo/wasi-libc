@@ -8,6 +8,7 @@
 #include <stdarg.h>
 
 #ifdef __wasip1__
+#include <wasi/waffle_locks.h>
 #include <wasi/waffle_process.h>
 #endif
 
@@ -131,10 +132,19 @@ int fcntl(int fildes, int cmd, ...) {
 #endif
     case F_GETLK:
     case F_SETLK:
-    case F_SETLKW:
+    case F_SETLKW: {
+#ifdef __wasip1__
+      va_list ap;
+      va_start(ap, cmd);
+      struct flock *lock = va_arg(ap, struct flock *);
+      va_end(ap);
+      return __waffle_fd_lock(fildes, cmd, lock);
+#else
       // POSIX advisory record locking is not supported by WASI.
       errno = ENOTSUP;
       return -1;
+#endif
+    }
     default:
       errno = EINVAL;
       return -1;
