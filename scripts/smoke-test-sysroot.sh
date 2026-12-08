@@ -53,13 +53,28 @@ types = []
 func_types = []
 imports = []
 exports = []
+func_names = {}
 tag_count = 0
 while off < len(data):
     sec_id = data[off]
     off += 1
     sec_len = read_u32()
     sec_end = off + sec_len
-    if sec_id == 1:
+    if sec_id == 0:
+        cname = read_str()
+        if cname == "name":
+            while off < sec_end:
+                sub_id = data[off]; off += 1
+                sub_len = read_u32()
+                sub_end = off + sub_len
+                if sub_id == 1:
+                    ncount = read_u32()
+                    for _ in range(ncount):
+                        fidx = read_u32()
+                        fname = read_str()
+                        func_names[fname] = fidx
+                off = sub_end
+    elif sec_id == 1:
         count = read_u32()
         for _ in range(count):
             form = data[off]; off += 1
@@ -122,6 +137,9 @@ for imp in imports:
     print(f"IMPORT={imp}")
 for exp in exports:
     print(f"EXPORT={exp}")
+for fname in ("__waffle_abort", "abort"):
+    if fname in func_names:
+        print(f"FUNC={fname}:{func_names[fname]}")
 PY
 }
 
@@ -234,10 +252,15 @@ EOF
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sockets-used.c" "$libdir/waffle-sockets.o" -o "$work/sockets-used.wasm"
 sock_info=$(inspect_wasm "$work/sockets-used.wasm")
-if ! printf '%s\n' "$sock_info" | grep -qx 'IMPORT=runtime_net.socketpair:(i32,i32,i32,i32)->(i32)'; then
-  echo "FAIL: sockets guest missing runtime_net.socketpair import" >&2
-  exit 1
-fi
+for spec in \
+  "socketpair:(i32,i32,i32,i32)->(i32)" \
+  "send:(i32,i32,i32,i32,i32)->(i32)" \
+  "recv:(i32,i32,i32,i32,i32)->(i32)"; do
+  if ! printf '%s\n' "$sock_info" | grep -qx "IMPORT=runtime_net.$spec"; then
+    echo "FAIL: sockets guest missing runtime_net.$spec import" >&2
+    exit 1
+  fi
+done
 if printf '%s\n' "$sock_info" | grep -q '^IMPORT=runtime_proc\.'; then
   echo "FAIL: buffered sockets guest without signals leaked runtime_proc imports" >&2
   exit 1
@@ -309,9 +332,13 @@ for spec in "signal:(i32,i32)->(i32)" "signal_mask:(i32,i32,i32)->(i32)" "claim_
     exit 1
   fi
 done
-if ! "$objdump" --syms "$work/signal-func-only.wasm" 2>/dev/null | grep -q '__waffle_abort' && \
-   ! "$objdump" --disassemble-symbols=abort "$work/signal-func-only.wasm" | grep -q 'call'; then
-  echo "FAIL: signal()-only guest without command-cwd did not resolve __waffle_abort" >&2
+waffle_abort_idx=$(printf '%s\n' "$sigfn_info" | sed -n 's/^FUNC=__waffle_abort://p')
+if [[ -z "$waffle_abort_idx" ]]; then
+  echo "FAIL: signal()-only guest without command-cwd is missing __waffle_abort function" >&2
+  exit 1
+fi
+if ! "$objdump" --disassemble-symbols=abort "$work/signal-func-only.wasm" | grep -Eq "call[[:space:]]+${waffle_abort_idx}([[:space:]]|$)"; then
+  echo "FAIL: signal()-only guest abort() does not call __waffle_abort (index ${waffle_abort_idx})" >&2
   exit 1
 fi
 

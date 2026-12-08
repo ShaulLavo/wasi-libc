@@ -264,9 +264,10 @@ static int apply_sigaction_locked(int sig, const struct sigaction *sa) {
 
 int __sigaction(int sig, const struct sigaction *restrict sa,
                 struct sigaction *restrict old) {
-  // Keep waffle-signal-dispatch.o pulled in whenever sigaction() or signal()
-  // is linked.
+  // Keep waffle-signal-dispatch.o and waffle-abort.o pulled in whenever
+  // sigaction() or signal() is linked (including under --gc-sections).
   (void)*(int32_t (*const volatile *)(void))&__waffle_signal_dispatch_anchor;
+  (void)*(void (*const volatile *)(void))&__waffle_signal_abort_link;
 
   if (!valid_signal(sig) || (sa && (sig == SIGKILL || sig == SIGSTOP))) {
     errno = EINVAL;

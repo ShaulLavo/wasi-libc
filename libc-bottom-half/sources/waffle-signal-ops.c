@@ -25,8 +25,11 @@ int __waffle_runtime_sigsuspend(const uint64_t *mask, uint32_t mask_len);
 // Pull waffle-abort.o whenever a program links any signal operation so abort()
 // resolves __waffle_abort even without waffle-command-cwd.o.
 extern void __waffle_abort(void);
-__attribute__((__visibility__("hidden"))) void (*const __waffle_signal_ops_abort_link)(void) =
-    __waffle_abort;
+static void (*const __waffle_signal_ops_abort_link)(void) = __waffle_abort;
+
+static void keep_abort_linked(void) {
+  (void)*(void (*const volatile *)(void))&__waffle_signal_ops_abort_link;
+}
 
 // Function pointer 1 is valid on wasm, so SIG_IGN and SIG_ERR name these
 // instead. Neither is ever called as a handler.
@@ -63,6 +66,7 @@ static void store_bits(sigset_t *set, uint64_t bits) {
 }
 
 int pthread_sigmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
+  keep_abort_linked();
   if (set && how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) return EINVAL;
   uint64_t bits = set ? low_bits(set) : 0;
   uint64_t previous = 0;
@@ -86,6 +90,7 @@ int sigpending(sigset_t *set) {
 }
 
 int raise(int sig) {
+  keep_abort_linked();
   if (!valid_signal(sig)) {
     errno = EINVAL;
     return -1;
@@ -113,13 +118,13 @@ int pause(void) {
 
 void __waffle_sigsetjmp_save(unsigned long *fl, unsigned long *ss,
                              unsigned long ss_size, int savemask) {
-  *fl = savemask != 0 ? 1ul : 0ul;
+  *fl = 0ul;
   if (savemask == 0) return;
   uint64_t current = 0;
-  if (__waffle_runtime_signal_mask(SIG_SETMASK, 0, &current) >= 0) {
-    memset(ss, 0, (size_t)ss_size);
-    memcpy(ss, &current, sizeof current);
-  }
+  if (__waffle_runtime_signal_mask(SIG_SETMASK, 0, &current) < 0) return;
+  memset(ss, 0, (size_t)ss_size);
+  memcpy(ss, &current, sizeof current);
+  *fl = 1ul;
 }
 
 int __waffle_sigsetjmp_restore(const unsigned long *fl, const unsigned long *ss,

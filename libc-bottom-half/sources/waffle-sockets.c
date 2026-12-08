@@ -683,6 +683,26 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
   }
 }
 
+static ssize_t recvmsg_direct(int fd, void *buf, size_t len, int flags,
+                              struct msghdr *msg) {
+  int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
+  for (;;) {
+    if (can_defer)
+      __waffle_signal_defer_enter();
+    ssize_t n = recv_impl(fd, buf, len, flags);
+    int saved = errno;
+    if (n >= 0)
+      msg->msg_flags = 0;
+    int restart = can_defer ? __waffle_signal_defer_exit() : 0;
+    errno = saved;
+    if (n < 0 && saved == EINTR && restart == 1)
+      continue;
+    if (n < 0)
+      return fail_ssize((uint32_t)saved);
+    return n;
+  }
+}
+
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
   if (!valid_user_span(msg, sizeof(*msg)))
     return fail_ssize(EFAULT);
@@ -694,10 +714,7 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
     return fail_ssize(EMSGSIZE);
   if (msg->msg_iovlen == 0) {
     uint8_t dummy = 0;
-    ssize_t n = recv(fd, &dummy, 0, flags);
-    if (n >= 0)
-      msg->msg_flags = 0;
-    return n;
+    return recvmsg_direct(fd, &dummy, 0, flags, msg);
   }
   if (!valid_user_span(msg->msg_iov,
                        (size_t)msg->msg_iovlen * sizeof(struct iovec)))
@@ -708,19 +725,11 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
     return fail_ssize((uint32_t)err);
   if (total == 0) {
     uint8_t dummy = 0;
-    ssize_t n = recv(fd, &dummy, 0, flags);
-    if (n >= 0)
-      msg->msg_flags = 0;
-    return n;
+    return recvmsg_direct(fd, &dummy, 0, flags, msg);
   }
-  if (msg->msg_iovlen == 1) {
-    ssize_t n =
-        recv_impl(fd, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags);
-    if (n < 0)
-      return -1;
-    msg->msg_flags = 0;
-    return n;
-  }
+  if (msg->msg_iovlen == 1)
+    return recvmsg_direct(fd, msg->msg_iov[0].iov_base,
+                          msg->msg_iov[0].iov_len, flags, msg);
   int can_defer = __waffle_signal_defer_enter && __waffle_signal_defer_exit;
   for (;;) {
     struct iovec iov_stack[16];
