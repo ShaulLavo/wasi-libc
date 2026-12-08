@@ -26,11 +26,13 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           git fetch --no-tags origin refs/heads/waffle:refs/remotes/origin/waffle
-          git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+          git fetch --no-tags origin "refs/tags/${tag}"
           head_sha=$(git rev-parse HEAD)
-          tag_sha=$(git rev-parse "refs/tags/${tag}^{commit}")
+          local_tag_sha=$(git rev-parse "refs/tags/${tag}^{commit}")
+          remote_tag_sha=$(git rev-parse "FETCH_HEAD^{commit}")
           test "$head_sha" = "$GITHUB_SHA"
-          test "$tag_sha" = "$GITHUB_SHA"
+          test "$local_tag_sha" = "$GITHUB_SHA"
+          test "$remote_tag_sha" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/waffle
           echo "Verified tag $tag -> commit $GITHUB_SHA on origin/waffle"
 
