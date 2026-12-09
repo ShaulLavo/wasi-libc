@@ -226,7 +226,8 @@ if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
 fi
 
 # 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket()/sendmsg()/recvmsg()
-#    keep runtime_net imports with zero runtime_proc leakage.
+#    keep runtime_net imports with zero runtime_proc leakage. recvmsg() reports msg_name and
+#    msg_flags, so it receives through runtime_net.recvfrom.
 "$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/stock.c" "$libdir/waffle-sockets.o" -o "$work/sockets-unused.wasm"
@@ -264,9 +265,46 @@ sock_info=$(inspect_wasm "$work/sockets-used.wasm")
 for spec in \
   "socketpair:(i32,i32,i32,i32)->(i32)" \
   "send:(i32,i32,i32,i32,i32)->(i32)" \
-  "recv:(i32,i32,i32,i32,i32)->(i32)"; do
+  "recvfrom:(i32,i32,i32,i32,i32,i32,i32,i32)->(i32)"; do
   if ! printf '%s\n' "$sock_info" | grep -qx "IMPORT=runtime_net.$spec"; then
     echo "FAIL: sockets guest missing runtime_net.$spec import" >&2
+    exit 1
+  fi
+done
+
+# 4b. UDP guest: SOCK_DGRAM with sendto()/recvfrom() imports the datagram calls, and C's
+#     MSG_TRUNC is 0x20, distinct from MSG_PEEK.
+cat > "$work/sockets-udp.c" <<'EOF'
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+_Static_assert(MSG_TRUNC == 0x20 && MSG_PEEK == 1, "C MSG_TRUNC");
+int main(void) {
+  int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) return 1;
+  struct sockaddr_in to = {0};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(9);
+  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  char byte = 'x';
+  (void)sendto(fd, &byte, 1, 0, (struct sockaddr *)&to, sizeof(to));
+  struct sockaddr_storage from;
+  socklen_t from_len = sizeof(from);
+  (void)recvfrom(fd, &byte, 1, MSG_TRUNC | MSG_DONTWAIT, (struct sockaddr *)&from, &from_len);
+  close(fd);
+  return 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/sockets-udp.c" "$libdir/waffle-sockets.o" -o "$work/sockets-udp.wasm"
+udp_info=$(inspect_wasm "$work/sockets-udp.wasm")
+for spec in \
+  "socket:(i32,i32,i32,i32)->(i32)" \
+  "sendto:(i32,i32,i32,i32,i32,i32,i32)->(i32)" \
+  "recvfrom:(i32,i32,i32,i32,i32,i32,i32,i32)->(i32)"; do
+  if ! printf '%s\n' "$udp_info" | grep -qx "IMPORT=runtime_net.$spec"; then
+    echo "FAIL: UDP sockets guest missing runtime_net.$spec import" >&2
     exit 1
   fi
 done
