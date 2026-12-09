@@ -77,12 +77,15 @@ __waffle_rn_shutdown(uint32_t fd, uint32_t how);
 #define WIRE_SOL_SOCKET 1
 #define WIRE_SOL_TCP 6
 #define WIRE_SOL_IPV6 41
+#define WIRE_SO_TYPE 3
 #define WIRE_SO_RCVTIMEO 20
 #define WIRE_SO_SNDTIMEO 21
 #define WIRE_INET4_LEN 7u
 #define WIRE_INET6_LEN 23u
 #define WIRE_UNIX_PATH_MAX 108u
 #define WIRE_ADDR_BUF_LEN 128u
+// Largest datagram payload: 65,535 less the 8-byte UDP header.
+#define WIRE_DATAGRAM_MAX 65527u
 #define MSG_STACK_BUF_LEN 4096u
 
 // Layout, alignment, and wire-constant invariants verified at compile time.
@@ -99,8 +102,8 @@ _Static_assert(SHUT_RD == 1 && SHUT_WR == 2 && SHUT_RDWR == 3,
 _Static_assert(MSG_PEEK == 1 && MSG_WAITALL == 2 && MSG_DONTWAIT == 0x40 &&
                    MSG_NOSIGNAL == 0x4000 && MSG_TRUNC == WIRE_MSG_TRUNC,
                "MSG_* must match runtime_net wire flags");
-_Static_assert(AF_UNSPEC == 0 && SO_BROADCAST == 6,
-               "AF_UNSPEC / SO_BROADCAST constants");
+_Static_assert(AF_UNSPEC == 0 && SO_BROADCAST == 6 && SO_TYPE == WIRE_SO_TYPE,
+               "AF_UNSPEC / SO_BROADCAST / SO_TYPE constants");
 _Static_assert(SOL_SOCKET == 0x7fffffff && SOL_TCP == 6 && SOL_IPV6 == 41,
                "SOL_* constants");
 _Static_assert(TCP_NODELAY == 1 && IPV6_V6ONLY == 26,
@@ -602,18 +605,38 @@ static ssize_t send_impl(int fd, const void *buffer, size_t length, int flags) {
   return finish_send(rc, written);
 }
 
-// One send to an encoded destination: a datagram socket sends one whole
-// datagram, a stream socket ignores the address as TCP does.
+// Whether fd is a datagram socket. Only paths that would otherwise copy or
+// refuse something ask the runtime.
+static int is_datagram(int fd) {
+  int32_t wire_type = 0;
+  uint32_t len = sizeof(wire_type);
+  uint32_t rc = __waffle_rn_getsockopt((uint32_t)fd, WIRE_SOL_SOCKET,
+                                       WIRE_SO_TYPE, &wire_type, &len);
+  return rc == 0 && wire_type == (int32_t)WIRE_TYPE_DGRAM;
+}
+
+// One send to a destination: a datagram socket sends one whole datagram
+// there. Every socket checks that the address is readable and no longer than
+// sockaddr_storage; past that, a stream socket ignores an address it cannot
+// parse, as TCP does, and the runtime refuses any address on a Unix stream.
 static ssize_t sendto_wire(int fd, const void *buffer, size_t length, int flags,
                            const struct sockaddr *dest_addr, socklen_t addrlen) {
   int err = check_send_buffer(fd, buffer, &length);
   if (err != 0)
     return fail_ssize((uint32_t)err);
+  if (addrlen > (socklen_t)sizeof(struct sockaddr_storage))
+    return fail_ssize(EINVAL);
+  if (!valid_user_span(dest_addr, addrlen))
+    return fail_ssize(EFAULT);
   uint8_t wire[WIRE_ADDR_BUF_LEN];
   uint32_t wire_len = 0;
   err = encode_sockaddr(dest_addr, addrlen, wire, &wire_len);
-  if (err != 0)
+  if (err != 0 && is_datagram(fd))
     return fail_ssize((uint32_t)err);
+  if (err != 0) {
+    wire[0] = (uint8_t)WIRE_DOMAIN_UNSPEC;
+    wire_len = 1;
+  }
   uint8_t dummy = 0;
   uint32_t written = 0;
   uint32_t rc = __waffle_rn_sendto((uint32_t)fd, buffer != NULL ? buffer : &dummy,
@@ -777,12 +800,16 @@ static void scatter_iovecs(const struct iovec *iov, int iovlen,
 }
 
 // One datagram (or stream write) for sendmsg: to msg_name when it is set.
+// sendmsg() clamps msg_namelen to sockaddr_storage where sendto() refuses it.
 static ssize_t send_msg_buffer(int fd, const struct msghdr *msg, const void *buf,
                                size_t len, int flags) {
   if (msg->msg_name == NULL)
     return send_impl(fd, buf, len, flags);
+  socklen_t namelen = msg->msg_namelen;
+  if (namelen > (socklen_t)sizeof(struct sockaddr_storage))
+    namelen = (socklen_t)sizeof(struct sockaddr_storage);
   return sendto_wire(fd, buf, len, flags, (const struct sockaddr *)msg->msg_name,
-                     msg->msg_namelen);
+                     namelen);
 }
 
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
@@ -805,6 +832,9 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
     return fail_ssize((uint32_t)err);
   if (total == 0)
     return send_msg_buffer(fd, msg, "", 0, flags);
+  // An oversized datagram fails before anything is allocated or gathered.
+  if (total > WIRE_DATAGRAM_MAX && is_datagram(fd))
+    return fail_ssize(EMSGSIZE);
   if (msg->msg_iovlen == 1)
     return send_msg_buffer(fd, msg, msg->msg_iov[0].iov_base,
                            msg->msg_iov[0].iov_len, flags);
@@ -928,9 +958,10 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
     ssize_t n = receive_msg(fd, buf, total, flags, msg);
     int saved = errno;
     // With MSG_TRUNC, n is the datagram's full length: scatter only what was copied.
-    size_t copied = n > 0 ? ((size_t)n < total ? (size_t)n : total) : 0;
-    if (copied > 0)
+    if (n > 0) {
+      size_t copied = (size_t)n < total ? (size_t)n : total;
       scatter_iovecs(iov_snap, iovlen, buf, copied);
+    }
     if (buf != stack_buf)
       free(buf);
     if (iov_snap != iov_stack)
