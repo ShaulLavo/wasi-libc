@@ -300,6 +300,28 @@ if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.claim_signal'; t
   echo "FAIL: abort-only command unexpectedly imported runtime_proc.claim_signal" >&2
   exit 1
 fi
+# abort() is RAISE then ABORT over runtime_proc.signal: it never touches the
+# mask or the action table, so it imports signal and nothing else from the
+# signal surface, and libc.a keeps no helper that resets SIGABRT.
+if ! printf '%s\n' "$abort_info" | grep -qx 'IMPORT=runtime_proc.signal:(i32,i32)->(i32)'; then
+  echo "FAIL: abort-only command does not import runtime_proc.signal:(i32,i32)->(i32)" >&2
+  exit 1
+fi
+if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.signal_mask'; then
+  echo "FAIL: abort-only command unexpectedly imported runtime_proc.signal_mask" >&2
+  exit 1
+fi
+abort_body=$("$objdump" --disassemble-symbols=__waffle_abort "$work/abort-only.wasm")
+for mode in 3 9; do
+  if ! printf '%s\n' "$abort_body" | grep -Eq "i32\.const[[:space:]]+${mode}([[:space:]]|$)"; then
+    echo "FAIL: __waffle_abort never passes runtime_proc.signal mode ${mode}" >&2
+    exit 1
+  fi
+done
+if "$sdk/bin/llvm-nm" "$libdir/libc.a" 2>/dev/null | grep -q '__waffle_signal_reset_abort'; then
+  echo "FAIL: libc.a still defines or references __waffle_signal_reset_abort" >&2
+  exit 1
+fi
 
 cat > "$work/raise-only.c" <<'EOF'
 #include <signal.h>

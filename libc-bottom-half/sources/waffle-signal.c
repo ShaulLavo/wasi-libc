@@ -11,20 +11,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <wasi/waffle_fork.h>
+#include <wasi/waffle_signal_modes.h>
 
 #define WAFFLE_IMPORT(name) \
   __attribute__((__import_module__("runtime_proc"), __import_name__(#name)))
-
-// runtime_proc.signal modes and SIGCHLD flag bits (bits 8..9).
-#define RP_SIGNAL_DEFAULT 0
-#define RP_SIGNAL_IGNORE 1
-#define RP_SIGNAL_HANDLE 2
-#define RP_SIGNAL_QUERY 5
-#define RP_SIGNAL_CRITICAL_ENTER 6
-#define RP_SIGNAL_CRITICAL_EXIT 7
-#define RP_SIGNAL_CRITICAL_EXIT_DISPATCH 8
-#define RP_SIGNAL_FLAG_NOCLDSTOP 0x100
-#define RP_SIGNAL_FLAG_NOCLDWAIT 0x200
 
 // runtime_proc.signal_mask NO_DISPATCH flag bit (used inside the dispatch
 // prelude so the host drains remaining pending signals iteratively).
@@ -127,17 +117,6 @@ static int encode_chld_flags(int sa_flags) {
   if (sa_flags & SA_NOCLDSTOP) flags |= RP_SIGNAL_FLAG_NOCLDSTOP;
   if (sa_flags & SA_NOCLDWAIT) flags |= RP_SIGNAL_FLAG_NOCLDWAIT;
   return flags;
-}
-
-__attribute__((__visibility__("hidden"))) void
-__waffle_signal_reset_abort(void) {
-  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_ENTER);
-  lock_sigaction();
-  memset(&actions[SIGABRT], 0, sizeof actions[SIGABRT]);
-  actions[SIGABRT].sa_handler = SIG_DFL;
-  action_set[SIGABRT] = 1;
-  unlock_sigaction();
-  __waffle_runtime_signal(0, RP_SIGNAL_CRITICAL_EXIT);
 }
 
 // Host-invoked signal dispatch prelude. The host enters criticalDepth before
