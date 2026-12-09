@@ -147,7 +147,7 @@ list(REMOVE_ITEM globbed_headers
   musl/include/wordexp.h
 )
 
-# Waffle installs netdb.h on p1 alongside its resolver stubs.
+# Waffle installs netdb.h on p1; its resolver is in waffle-sockets.o.
 
 foreach(header ${globbed_headers})
   if(${header} MATCHES "^musl/include/")
@@ -168,6 +168,11 @@ add_sysroot_header(musl/include/grp.h grp.h)
 add_sysroot_header(musl/include/paths.h paths.h)
 add_sysroot_header(musl/include/syslog.h syslog.h)
 add_sysroot_header(musl/include/sys/syslog.h sys/syslog.h)
+
+# Waffle: <resolv.h> declares the res_* and dn_* calls in waffle-sockets.o.
+if (WASI STREQUAL "p1")
+  add_sysroot_header(musl/include/resolv.h resolv.h)
+endif()
 
 # =============================================================================
 # Object libraries for in-tree source files
@@ -490,9 +495,10 @@ list(APPEND top_half_sources
   musl/src/network/hstrerror.c
 )
 
-# Waffle: the rest of <netdb.h> on Preview 1. musl's protocol table and its
-# empty host, network and service databases need no kernel; the resolvers are
-# stubs in waffle_netdb_stubs.c.
+# Waffle: the rest of <netdb.h> on Preview 1. musl's protocol table, herror
+# and its empty host, network and service enumerations need no kernel. The
+# thread-local h_errno they share is libc-bottom-half/sources/waffle_h_errno.c.
+# The resolvers need sockets, so they are in waffle-sockets.o only.
 if (WASI STREQUAL "p1")
   list(APPEND top_half_sources
     musl/src/network/ent.c
@@ -501,6 +507,47 @@ if (WASI STREQUAL "p1")
     musl/src/network/proto.c
     musl/src/network/serv.c
   )
+
+  # musl's resolver: getaddrinfo, getnameinfo, gethostby*, getservby*, the
+  # res_* and dn_* calls, and what they share. It speaks DNS over the UDP and
+  # TCP sockets in waffle-sockets.c, so libc-bottom-half links it into
+  # waffle-sockets.o. Separate sections keep --gc-sections granularity there.
+  add_library(waffle-resolver OBJECT
+    musl/src/network/dn_comp.c
+    musl/src/network/dn_expand.c
+    musl/src/network/dn_skipname.c
+    musl/src/network/dns_parse.c
+    musl/src/network/freeaddrinfo.c
+    musl/src/network/getaddrinfo.c
+    musl/src/network/gethostbyaddr.c
+    musl/src/network/gethostbyaddr_r.c
+    musl/src/network/gethostbyname.c
+    musl/src/network/gethostbyname2.c
+    musl/src/network/gethostbyname2_r.c
+    musl/src/network/gethostbyname_r.c
+    musl/src/network/getnameinfo.c
+    musl/src/network/getservbyname.c
+    musl/src/network/getservbyname_r.c
+    musl/src/network/getservbyport.c
+    musl/src/network/getservbyport_r.c
+    musl/src/network/lookup_ipliteral.c
+    musl/src/network/lookup_name.c
+    musl/src/network/lookup_serv.c
+    musl/src/network/ns_parse.c
+    musl/src/network/res_init.c
+    musl/src/network/res_mkquery.c
+    musl/src/network/res_msend.c
+    musl/src/network/res_query.c
+    musl/src/network/res_querydomain.c
+    musl/src/network/res_send.c
+    musl/src/network/res_state.c
+    musl/src/network/resolvconf.c
+  )
+  target_link_libraries(waffle-resolver PRIVATE musl-top-half-interface)
+  set_pic(waffle-resolver)
+  target_compile_options(waffle-resolver PRIVATE
+    -fvisibility=default -fno-lto -ffunction-sections -fdata-sections)
+  target_compile_definitions(waffle-resolver PRIVATE __waffle_relocatable_object)
 endif()
 
 if (TARGET_TRIPLE MATCHES "wasip1-threads")

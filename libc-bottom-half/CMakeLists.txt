@@ -203,7 +203,7 @@ if (WASI STREQUAL "p1")
     sources/waffle-timers.c
     sources/waffle_chown.c
     sources/waffle_group.c
-    sources/waffle_netdb_stubs.c
+    sources/waffle_h_errno.c
   )
 endif()
 
@@ -316,12 +316,25 @@ if (WASI STREQUAL "p1")
   add_library(waffle-sockets OBJECT sources/waffle-sockets.c)
   target_link_libraries(waffle-sockets PRIVATE musl-top-half-interface)
   set_pic(waffle-sockets)
-  target_compile_options(waffle-sockets PRIVATE -fvisibility=default -fno-lto -ffunction-sections)
+  target_compile_options(waffle-sockets PRIVATE
+    -fvisibility=default -fno-lto -ffunction-sections -fdata-sections)
+  target_compile_definitions(waffle-sockets PRIVATE __waffle_relocatable_object)
   target_include_directories(waffle-sockets PRIVATE headers/private)
+  # waffle-sockets.o is one relocatable link of the socket calls and musl's
+  # resolver (waffle-resolver in libc-top-half). wasm-ld -r keeps every
+  # function and data section apart, so a final --gc-sections link drops what
+  # the program never reaches. wasm-ld -r rejects thread-local accesses to
+  # symbols defined elsewhere, so __waffle_relocatable_object makes errno and
+  # h_errno go through their accessors (musl/src/include/{errno,netdb}.h).
+  cmake_path(GET CMAKE_C_COMPILER PARENT_PATH compiler_dir)
+  find_program(WASM_LD wasm-ld HINTS ${compiler_dir} NO_DEFAULT_PATH REQUIRED)
   add_custom_command(
     OUTPUT ${crt_sysroot}/waffle-sockets.o
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-sockets> ${crt_sysroot}/waffle-sockets.o
-    DEPENDS waffle-sockets $<TARGET_OBJECTS:waffle-sockets>
+    COMMAND ${WASM_LD} -r -o ${crt_sysroot}/waffle-sockets.o
+      $<TARGET_OBJECTS:waffle-sockets> $<TARGET_OBJECTS:waffle-resolver>
+    DEPENDS waffle-sockets waffle-resolver
+      $<TARGET_OBJECTS:waffle-sockets> $<TARGET_OBJECTS:waffle-resolver>
+    COMMAND_EXPAND_LISTS
   )
   set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o ${crt_sysroot}/waffle-fork.o ${crt_sysroot}/waffle-sockets.o)
 else()

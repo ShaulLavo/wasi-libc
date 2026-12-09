@@ -1,7 +1,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netdb.h>
+#ifdef __wasilibc_unmodified_upstream // WASI has no interface names
 #include <net/if.h>
+#endif
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <stdlib.h>
