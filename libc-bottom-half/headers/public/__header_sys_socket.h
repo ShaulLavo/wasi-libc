@@ -15,7 +15,9 @@
 #include <wasi/api.h>
 #define MSG_PEEK __WASI_RIFLAGS_RECV_PEEK
 #define MSG_WAITALL __WASI_RIFLAGS_RECV_WAITALL
-#define MSG_TRUNC __WASI_ROFLAGS_RECV_DATA_TRUNCATED
+/* C's MSG_TRUNC, distinct from MSG_PEEK. Raw sock_recv keeps reporting WASI's
+ * __WASI_ROFLAGS_RECV_DATA_TRUNCATED (1); libc converts where it exposes msg_flags. */
+#define MSG_TRUNC 0x0020
 #define MSG_DONTWAIT 0x0040
 #define MSG_NOSIGNAL 0x4000
 
@@ -28,6 +30,7 @@
 
 #define SO_REUSEADDR 2
 #define SO_ERROR 4
+#define SO_BROADCAST 6
 #define SO_SNDBUF 7
 #define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
