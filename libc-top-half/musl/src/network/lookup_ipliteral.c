@@ -1,7 +1,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netdb.h>
+#ifdef __wasilibc_unmodified_upstream // WASI has no interface names
 #include <net/if.h>
+#endif
 #include <arpa/inet.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -42,11 +44,15 @@ int __lookup_ipliteral(struct address buf[static 1], const char *name, int famil
 		if (isdigit(*++p)) scopeid = strtoull(p, &z, 10);
 		else z = p-1;
 		if (*z) {
+#ifdef __wasilibc_unmodified_upstream // WASI has no interface names
 			if (!IN6_IS_ADDR_LINKLOCAL(&a6) &&
 			    !IN6_IS_ADDR_MC_LINKLOCAL(&a6))
 				return EAI_NONAME;
 			scopeid = if_nametoindex(p);
 			if (!scopeid) return EAI_NONAME;
+#else
+			return EAI_NONAME;
+#endif
 		}
 		if (scopeid > UINT_MAX) return EAI_NONAME;
 	}

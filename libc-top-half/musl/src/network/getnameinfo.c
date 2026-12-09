@@ -6,7 +6,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#ifdef __wasilibc_unmodified_upstream // WASI has no interface names
 #include <net/if.h>
+#endif
 #include <ctype.h>
 #include <resolv.h>
 #include "lookup.h"
@@ -171,6 +173,7 @@ int getnameinfo(const struct sockaddr *restrict sa, socklen_t sl,
 			if (flags & NI_NAMEREQD) return EAI_NONAME;
 			inet_ntop(af, a, buf, sizeof buf);
 			if (scopeid) {
+#ifdef __wasilibc_unmodified_upstream // WASI has no interface names
 				char *p = 0, tmp[IF_NAMESIZE+1];
 				if (!(flags & NI_NUMERICSCOPE) &&
 				    (IN6_IS_ADDR_LINKLOCAL(a) ||
@@ -178,6 +181,9 @@ int getnameinfo(const struct sockaddr *restrict sa, socklen_t sl,
 					p = if_indextoname(scopeid, tmp+1);
 				if (!p)
 					p = itoa(num, scopeid);
+#else
+				char *p = itoa(num, scopeid);
+#endif
 				*--p = '%';
 				strcat(buf, p);
 			}

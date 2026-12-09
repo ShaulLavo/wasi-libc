@@ -229,7 +229,7 @@ fi
 #    keep runtime_net imports with zero runtime_proc leakage. recvmsg() reports msg_name and
 #    msg_flags, so it receives through runtime_net.recvfrom.
 "$clang" --target="$target" --sysroot="$sysroot" -O2 \
-  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 -Wl,-Map="$work/sockets-unused.map" \
   "$work/stock.c" "$libdir/waffle-sockets.o" -o "$work/sockets-unused.wasm"
 if inspect_wasm "$work/sockets-unused.wasm" | grep -q '^IMPORT=runtime_net\.'; then
   echo "FAIL: unused waffle-sockets.o leaked runtime_net imports under --gc-sections" >&2
@@ -315,6 +315,260 @@ fi
 if printf '%s\n' "$sock_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
   echo "FAIL: buffered sockets guest without signals exported __waffle_signal_dispatch" >&2
   exit 1
+fi
+
+# 4c. Resolver: musl's resolver is in waffle-sockets.o. A stock link that calls the netdb
+#     functions gets libc.a's EAI_SYSTEM/ENOSYS stubs and no runtime_net imports, an unused
+#     opt-in link keeps none of the resolver
+#     under --gc-sections, and a used one imports runtime_net's datagram calls. With WASMTIME set,
+#     the used guest also runs: numeric, AI_NUMERICHOST, AI_PASSIVE and /etc/hosts lookups, the
+#     /etc/services database and getnameinfo, none of which reach the network.
+cat > "$work/resolver.c" <<'EOF'
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <resolv.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+
+static int lookup(const char *host, const char *serv, int flags, int family,
+                  const char *want_addr, int want_port) {
+  struct addrinfo hints = {0}, *res = 0;
+  hints.ai_flags = flags;
+  hints.ai_family = family;
+  hints.ai_socktype = SOCK_STREAM;
+  int rc = getaddrinfo(host, serv, &hints, &res);
+  if (rc != 0) {
+    printf("FAIL getaddrinfo %s: %s\n", host ? host : "(null)", gai_strerror(rc));
+    return 1;
+  }
+  char addr[INET6_ADDRSTRLEN] = "";
+  int port = 0;
+  if (res->ai_family == AF_INET) {
+    const struct sockaddr_in *sin = (const void *)res->ai_addr;
+    inet_ntop(AF_INET, &sin->sin_addr, addr, sizeof addr);
+    port = ntohs(sin->sin_port);
+  } else {
+    const struct sockaddr_in6 *sin6 = (const void *)res->ai_addr;
+    inet_ntop(AF_INET6, &sin6->sin6_addr, addr, sizeof addr);
+    port = ntohs(sin6->sin6_port);
+  }
+  int ok = res->ai_next == 0 && strcmp(addr, want_addr) == 0 && port == want_port;
+  printf("%s getaddrinfo %s -> %s port %d\n", ok ? "ok" : "FAIL", host ? host : "(null)", addr, port);
+  freeaddrinfo(res);
+  return !ok;
+}
+
+int main(void) {
+  int failed = 0;
+  failed |= lookup("192.0.2.7", "80", 0, AF_UNSPEC, "192.0.2.7", 80);
+  failed |= lookup("2001:db8::1", "443", AI_NUMERICHOST, AF_INET6, "2001:db8::1", 443);
+  failed |= lookup(0, "8080", AI_PASSIVE, AF_INET, "0.0.0.0", 8080);
+  failed |= lookup("waffle-smoke.test", "waffle-smoke", 0, AF_INET, "198.51.100.9", 4242);
+
+  struct addrinfo hints = {0}, *res = 0;
+  hints.ai_flags = AI_NUMERICHOST;
+  int rc = getaddrinfo("waffle-smoke.test", 0, &hints, &res);
+  printf("%s AI_NUMERICHOST name -> %d\n", rc == EAI_NONAME ? "ok" : "FAIL", rc);
+  failed |= rc != EAI_NONAME;
+  rc = getaddrinfo("fe80::1%eth0", 0, &hints, &res);
+  printf("%s named scope -> %d\n", rc == EAI_NONAME ? "ok" : "FAIL", rc);
+  failed |= rc != EAI_NONAME;
+  hints.ai_family = AF_INET6;
+  rc = getaddrinfo("fe80::1%2", 0, &hints, &res);
+  int scope_ok = rc == 0 && ((struct sockaddr_in6 *)res->ai_addr)->sin6_scope_id == 2;
+  char scoped[NI_MAXHOST] = "";
+  if (scope_ok)
+    scope_ok = getnameinfo(res->ai_addr, res->ai_addrlen, scoped, sizeof scoped, 0, 0,
+                           NI_NUMERICHOST) == 0 && strcmp(scoped, "fe80::1%2") == 0;
+  if (rc == 0)
+    freeaddrinfo(res);
+  printf("%s numeric scope -> %s\n", scope_ok ? "ok" : "FAIL", scoped);
+  failed |= !scope_ok;
+
+  struct servent *se = getservbyname("waffle-smoke", "tcp");
+  int se_ok = se && ntohs(se->s_port) == 4242;
+  printf("%s getservbyname\n", se_ok ? "ok" : "FAIL");
+  failed |= !se_ok;
+
+  struct sockaddr_in sin = {0};
+  sin.sin_family = AF_INET;
+  sin.sin_port = htons(4242);
+  inet_pton(AF_INET, "198.51.100.9", &sin.sin_addr);
+  char host[NI_MAXHOST], serv[NI_MAXSERV];
+  rc = getnameinfo((struct sockaddr *)&sin, sizeof sin, host, sizeof host, serv, sizeof serv, 0);
+  int ni_ok = rc == 0 && strcmp(host, "waffle-smoke.test") == 0 && strcmp(serv, "waffle-smoke") == 0;
+  printf("%s getnameinfo -> %s %s\n", ni_ok ? "ok" : "FAIL", rc == 0 ? host : "", rc == 0 ? serv : "");
+  failed |= !ni_ok;
+
+  struct hostent *he = gethostbyname("waffle-smoke.test");
+  int he_ok = he && he->h_addrtype == AF_INET && he->h_addr_list[0] &&
+              memcmp(he->h_addr_list[0], &sin.sin_addr, 4) == 0;
+  printf("%s gethostbyname\n", he_ok ? "ok" : "FAIL");
+  failed |= !he_ok;
+
+  unsigned char query[512];
+  int qlen = res_mkquery(0, "waffle-smoke.test", 1, 1, 0, 0, 0, query, sizeof query);
+  char name[256];
+  int expanded = qlen > 12 ? dn_expand(query, query + qlen, query + 12, name, sizeof name) : -1;
+  int dn_ok = expanded > 0 && strcmp(name, "waffle-smoke.test") == 0;
+  printf("%s res_mkquery/dn_expand\n", dn_ok ? "ok" : "FAIL");
+  failed |= !dn_ok;
+  return failed;
+}
+EOF
+cat > "$work/resolver-stock.c" <<'EOF'
+#include <errno.h>
+#include <netdb.h>
+#include <stdio.h>
+#include <sys/socket.h>
+
+int main(void) {
+  struct addrinfo *ai = (struct addrinfo *)1;
+  errno = 0;
+  int rc = getaddrinfo("localhost", "80", NULL, &ai);
+  int rc_errno = errno;
+  freeaddrinfo(NULL);
+  char host[NI_MAXHOST];
+  struct sockaddr sa = {0};
+  int ni = getnameinfo(&sa, sizeof sa, host, sizeof host, NULL, 0, 0);
+  int ok = rc == EAI_SYSTEM && rc_errno == ENOSYS && ai == NULL && ni == EAI_SYSTEM &&
+           gethostbyname("localhost") == NULL && h_errno == NO_RECOVERY &&
+           getservbyname("http", "tcp") == NULL;
+  printf("%s stock resolver stubs\n", ok ? "ok" : "FAIL");
+  return !ok;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/resolver-stock.c" -o "$work/resolver-stock.wasm"
+if inspect_wasm "$work/resolver-stock.wasm" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
+  echo "FAIL: a stock guest calling the netdb stubs imported runtime_*" >&2
+  exit 1
+fi
+
+# The link maps name every function and data section kept from waffle-sockets.o.
+if grep -F 'waffle-sockets.o:(' "$work/sockets-unused.map" >&2; then
+  echo "FAIL: --gc-sections kept the sections above from waffle-sockets.o in a guest that never calls it" >&2
+  exit 1
+fi
+
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 -Wl,-Map="$work/resolver.map" \
+  "$work/resolver.c" "$libdir/waffle-sockets.o" -o "$work/resolver.wasm"
+if ! grep -Fq 'waffle-sockets.o:(getaddrinfo)' "$work/resolver.map"; then
+  echo "FAIL: the resolver guest's link map does not show getaddrinfo from waffle-sockets.o" >&2
+  exit 1
+fi
+resolver_info=$(inspect_wasm "$work/resolver.wasm")
+for spec in \
+  "socket:(i32,i32,i32,i32)->(i32)" \
+  "sendto:(i32,i32,i32,i32,i32,i32,i32)->(i32)" \
+  "recvfrom:(i32,i32,i32,i32,i32,i32,i32,i32)->(i32)"; do
+  if ! printf '%s\n' "$resolver_info" | grep -qx "IMPORT=runtime_net.$spec"; then
+    echo "FAIL: resolver guest missing runtime_net.$spec import" >&2
+    exit 1
+  fi
+done
+if printf '%s\n' "$resolver_info" | grep -q '^IMPORT=runtime_proc\.'; then
+  echo "FAIL: resolver guest leaked runtime_proc imports" >&2
+  exit 1
+fi
+# libc.a's stubs are weak, so musl's resolver wins with -lc before the object and with the whole
+# archive forced in.
+for order in lc-first whole-archive; do
+  if [[ "$order" == lc-first ]]; then
+    order_inputs=("$work/resolver.c" -lc "$libdir/waffle-sockets.o")
+  else
+    order_inputs=("$work/resolver.c" -Wl,--whole-archive -lc -Wl,--no-whole-archive "$libdir/waffle-sockets.o")
+  fi
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 \
+    -Wl,--gc-sections -Wl,--max-memory=268435456 -Wl,-Map="$work/resolver-$order.map" \
+    "${order_inputs[@]}" -o "$work/resolver-$order.wasm"
+  if ! grep -Fq 'waffle-sockets.o:(getaddrinfo)' "$work/resolver-$order.map"; then
+    echo "FAIL: the $order resolver link did not take getaddrinfo from waffle-sockets.o" >&2
+    exit 1
+  fi
+done
+
+# 4d. h_errno is one thread-local definition in libc.a, shared by herror there and the resolver in
+#     waffle-sockets.o. A stock guest links herror and h_errno with no runtime_net imports. On the
+#     threads target, wasm-ld rejects the guest's thread-local access unless h_errno is a TLS
+#     symbol, and a second thread starts with its own zero h_errno. Wasmtime no longer runs
+#     wasi-threads guests, so with WASMTIME set only the single-threaded probe runs.
+cat > "$work/h-errno.c" <<'EOF'
+#define _GNU_SOURCE
+#include <netdb.h>
+#include <stdio.h>
+#ifdef _REENTRANT
+#include <pthread.h>
+static void *worker(void *arg) {
+  (void)arg;
+  int fresh = h_errno == 0;
+  h_errno = TRY_AGAIN;
+  return (void *)(long)(fresh && h_errno == TRY_AGAIN);
+}
+#endif
+int main(void) {
+  h_errno = HOST_NOT_FOUND;
+  herror("h_errno probe");
+#ifdef _REENTRANT
+  pthread_t thread;
+  void *isolated = 0;
+  if (pthread_create(&thread, 0, worker, 0) != 0 || pthread_join(thread, &isolated) != 0)
+    return 2;
+  if (!isolated)
+    return 3;
+#endif
+  return h_errno == HOST_NOT_FOUND ? 0 : 4;
+}
+EOF
+h_errno_flags=()
+if [[ "$target" == *-threads ]]; then
+  h_errno_flags+=(-pthread)
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 "${h_errno_flags[@]}" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/h-errno.c" -o "$work/h-errno.wasm"
+if inspect_wasm "$work/h-errno.wasm" | grep -q '^IMPORT=runtime_net\.'; then
+  echo "FAIL: a stock herror/h_errno guest imported runtime_net" >&2
+  exit 1
+fi
+
+if [[ -n "${WASMTIME:-}" ]]; then
+  wasmtime_flags=()
+  if [[ "$target" == *-threads ]]; then
+    wasmtime_flags+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir "$work/etc"
+  printf '127.0.0.1 localhost\n198.51.100.9 waffle-smoke.test\n' > "$work/etc/hosts"
+  printf 'waffle-smoke 4242/tcp\n' > "$work/etc/services"
+  # The guest never reaches the network, so runtime_net's imports trap if called.
+  if ! "$WASMTIME" run "${wasmtime_flags[@]}" -W unknown-imports-trap=y --dir "$work/etc::/etc" \
+    "$work/resolver.wasm" > "$work/resolver.out" 2>&1; then
+    echo "FAIL: the resolver guest failed under Wasmtime:" >&2
+    cat "$work/resolver.out" >&2
+    exit 1
+  fi
+  if ! "$WASMTIME" run "${wasmtime_flags[@]}" "$work/resolver-stock.wasm" > "$work/resolver-stock.out" 2>&1; then
+    echo "FAIL: the stock resolver stub guest failed under Wasmtime:" >&2
+    cat "$work/resolver-stock.out" >&2
+    exit 1
+  fi
+  if [[ "$target" != *-threads ]]; then
+    if ! "$WASMTIME" run "$work/h-errno.wasm" > "$work/h-errno.out" 2>&1; then
+      echo "FAIL: the h_errno guest failed under Wasmtime:" >&2
+      cat "$work/h-errno.out" >&2
+      exit 1
+    fi
+    if [[ "$(<"$work/h-errno.out")" != "h_errno probe: Host not found" ]]; then
+      echo "FAIL: herror printed an unexpected message:" >&2
+      cat "$work/h-errno.out" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # 5. Signal dispatch export & exact signature hygiene under --gc-sections:

@@ -8,6 +8,8 @@ Deterministic prebuilt sysroot tarballs (`waffle-sysroot-<tag>-wasm32-wasip1.tar
 bash scripts/build-waffle-sysroot.sh --sysroot /path/to/new-sysroot
 ```
 
+Sockets and name resolution are opt-in: link `lib/<target>/waffle-sockets.o` to get the socket calls and musl's resolver (`getaddrinfo`, `getnameinfo`, `gethostbyname*`, `getservbyname*`, `res_*`, `dn_*`), which reads `/etc/hosts`, `/etc/services` and `/etc/resolv.conf` and speaks DNS over UDP and TCP. A link without it gets stubs in `libc.a` for `getaddrinfo`, `getnameinfo`, `gethostbyname*`, `gethostbyaddr*` and `getservby*` that fail with `EAI_SYSTEM`/`ENOSYS` or `NO_RECOVERY`, so programs that only mention them still link. `scripts/smoke-test-sysroot.sh` checks a built sysroot; set `WASMTIME` to also run its resolver guest.
+
 ---
 
 `wasi-libc` is a libc for WebAssembly programs built on top of WASI system

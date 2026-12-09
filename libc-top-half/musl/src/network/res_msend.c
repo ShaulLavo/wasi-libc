@@ -19,7 +19,11 @@ static void cleanup(void *p)
 {
 	struct pollfd *pfd = p;
 	for (int i=0; pfd[i].fd >= -1; i++)
+#ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 		if (pfd[i].fd >= 0) __syscall(SYS_close, pfd[i].fd);
+#else
+		if (pfd[i].fd >= 0) close(pfd[i].fd);
+#endif
 }
 
 static unsigned long mtime()
@@ -33,6 +37,11 @@ static unsigned long mtime()
 
 static int start_tcp(struct pollfd *pfd, int family, const void *sa, socklen_t sl, const unsigned char *q, int ql)
 {
+	int r;
+	int fd = socket(family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+	pfd->fd = fd;
+	pfd->events = POLLOUT;
+#ifdef __wasilibc_unmodified_upstream // WASI has no TCP Fast Open
 	struct msghdr mh = {
 		.msg_name = (void *)sa,
 		.msg_namelen = sl,
@@ -41,10 +50,6 @@ static int start_tcp(struct pollfd *pfd, int family, const void *sa, socklen_t s
 			{ .iov_base = (uint8_t[]){ ql>>8, ql }, .iov_len = 2 },
 			{ .iov_base = (void *)q, .iov_len = ql } }
 	};
-	int r;
-	int fd = socket(family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-	pfd->fd = fd;
-	pfd->events = POLLOUT;
 	if (!setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN_CONNECT,
 	    &(int){1}, sizeof(int))) {
 		r = sendmsg(fd, &mh, MSG_FASTOPEN|MSG_NOSIGNAL);
@@ -52,6 +57,7 @@ static int start_tcp(struct pollfd *pfd, int family, const void *sa, socklen_t s
 		if (r >= 0) return r;
 		if (errno == EINPROGRESS) return 0;
 	}
+#endif
 	r = connect(fd, sa, sl);
 	if (!r || errno == EINPROGRESS) return 0;
 	close(fd);
@@ -303,7 +309,11 @@ int __res_msend_rc(int nqueries, const unsigned char *const *queries,
 			 * Immediately close TCP socket so as not to consume
 			 * resources we no longer need. */
 			alens[i] = alen;
+#ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 			__syscall(SYS_close, pfd[i].fd);
+#else
+			close(pfd[i].fd);
+#endif
 			pfd[i].fd = -1;
 		}
 	}
