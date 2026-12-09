@@ -184,6 +184,39 @@ int setitimer(int which, const struct itimerval *__restrict new_val,
   return 0;
 }
 
+static int decode_sigevent(const struct sigevent *sevp, int32_t *notify,
+                           int32_t *signo, uint32_t *sival_lo,
+                           uint32_t *sival_hi) {
+  if (sevp == NULL) {
+    *notify = SIGEV_SIGNAL | WAFFLE_TIMER_DEFAULT_SIVAL;
+    *signo = SIGALRM;
+    *sival_lo = 0;
+    *sival_hi = 0;
+    return 0;
+  }
+  switch (sevp->sigev_notify) {
+  case SIGEV_NONE:
+    *notify = SIGEV_NONE;
+    *signo = 0;
+    *sival_lo = 0;
+    *sival_hi = 0;
+    return 0;
+  case SIGEV_SIGNAL:
+    *notify = SIGEV_SIGNAL;
+    *signo = sevp->sigev_signo;
+    *sival_lo = (uint32_t)sevp->sigev_value.sival_int;
+    *sival_hi = 0;
+    return 0;
+  case SIGEV_THREAD:
+  case SIGEV_THREAD_ID:
+    errno = ENOTSUP;
+    return -1;
+  default:
+    errno = EINVAL;
+    return -1;
+  }
+}
+
 int timer_create(clockid_t clock_id, struct sigevent *__restrict sevp,
                  timer_t *__restrict timerid) {
   if (timerid == NULL) {
@@ -192,26 +225,12 @@ int timer_create(clockid_t clock_id, struct sigevent *__restrict sevp,
   }
   int32_t raw_clock = 0;
   if (decode_clock_id(clock_id, &raw_clock) < 0) return -1;
-  int32_t notify = SIGEV_SIGNAL | WAFFLE_TIMER_DEFAULT_SIVAL;
-  int32_t signo = SIGALRM;
+  int32_t notify = 0;
+  int32_t signo = 0;
   uint32_t sival_lo = 0;
   uint32_t sival_hi = 0;
-  if (sevp != NULL) {
-    if (sevp->sigev_notify < 0 ||
-        sevp->sigev_notify >= WAFFLE_TIMER_DEFAULT_SIVAL) {
-      errno = EINVAL;
-      return -1;
-    }
-    notify = sevp->sigev_notify;
-    if (notify == SIGEV_NONE) {
-      signo = 0;
-    } else if (notify == SIGEV_SIGNAL) {
-      signo = sevp->sigev_signo;
-      sival_lo = (uint32_t)sevp->sigev_value.sival_int;
-    } else {
-      signo = sevp->sigev_signo;
-    }
-  }
+  if (decode_sigevent(sevp, &notify, &signo, &sival_lo, &sival_hi) < 0)
+    return -1;
   int32_t id = 0;
   int32_t rc =
       __waffle_rp_timer_create(raw_clock, notify, signo, sival_lo, sival_hi, &id);

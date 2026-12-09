@@ -505,11 +505,16 @@ if [[ "$sleep_rp_imports" != "IMPORT=runtime_proc.clock_nanosleep:(i32,i32,i32,i
   exit 1
 fi
 
-# 9. Stock WASI sleep guest (without waffle-process.o): zero runtime_proc imports.
+# 9. Stock WASI sleep guest (without waffle-process.o): uses poll_oneoff, zero runtime_proc imports.
 "$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sleep-only.c" -o "$work/sleep-stock.wasm"
-if inspect_wasm "$work/sleep-stock.wasm" | grep -q '^IMPORT=runtime_proc\.'; then
+sleep_stock_info=$(inspect_wasm "$work/sleep-stock.wasm")
+if ! printf '%s\n' "$sleep_stock_info" | grep -qx 'IMPORT=wasi_snapshot_preview1.poll_oneoff:(i32,i32,i32,i32)->(i32)'; then
+  echo "FAIL: stock WASI sleep guest missing wasi_snapshot_preview1.poll_oneoff import" >&2
+  exit 1
+fi
+if printf '%s\n' "$sleep_stock_info" | grep -q '^IMPORT=runtime_proc\.'; then
   echo "FAIL: stock WASI sleep guest unexpectedly imported runtime_proc.*" >&2
   exit 1
 fi

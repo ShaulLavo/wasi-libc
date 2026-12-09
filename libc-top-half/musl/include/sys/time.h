@@ -19,8 +19,10 @@ struct itimerval {
 	struct timeval it_value;
 };
 
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 int getitimer (int, struct itimerval *);
 int setitimer (int, const struct itimerval *__restrict, struct itimerval *__restrict);
+#endif
 int utimes (const char *, const struct timeval [2]);
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)

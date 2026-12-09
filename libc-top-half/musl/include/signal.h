@@ -196,6 +196,7 @@ struct sigaction {
 #define SA_UNSUPPORTED 0x00000400
 #define SA_EXPOSE_TAGBITS 0x00000800
 
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 struct sigevent {
 	union sigval sigev_value;
 	int sigev_signo;
@@ -218,6 +219,7 @@ struct sigevent {
 #define SIGEV_NONE 1
 #define SIGEV_THREAD 2
 #define SIGEV_THREAD_ID 4
+#endif
 
 #ifdef __wasilibc_unmodified_upstream /* WASI has no realtime signals */
 int __libc_current_sigrtmin(void);
