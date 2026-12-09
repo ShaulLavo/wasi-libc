@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #define __WAFFLE_FORK_HOOKS_DEFINED
 #include <wasi/waffle_fork.h>
+#include <wasi/waffle_signal_modes.h>
 
 #define RUNTIME_PROC(name) \
   __attribute__((__import_module__("runtime_proc"), __import_name__(name)))
@@ -23,8 +24,6 @@ RUNTIME_PROC("fork_begin") extern int32_t __waffle_rp_fork_begin(void);
 RUNTIME_PROC("fork_exit") extern int32_t __waffle_rp_fork_exit(int32_t code);
 RUNTIME_PROC("fork_restore") extern int32_t __waffle_rp_fork_restore(void);
 RUNTIME_PROC("signal") extern int32_t __waffle_rp_signal(int32_t signal, int32_t mode);
-
-#define RP_SIGNAL_CHECK_FATAL 4
 
 // Pull libc's signal abort hook so a fork-profile command calling abort() in
 // parent or child mode ends with SIGABRT rather than trapping.

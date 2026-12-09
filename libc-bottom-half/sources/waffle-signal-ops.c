@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <wasi/waffle_fork.h>
+#include <wasi/waffle_signal_modes.h>
 
 #define WAFFLE_IMPORT(name) \
   __attribute__((__import_module__("runtime_proc"), __import_name__(#name)))
@@ -97,7 +98,7 @@ int raise(int sig) {
   }
   // A terminating default ends the process inside the call; a handled signal
   // is dispatched synchronously by the host before returning.
-  int result = check_fork_landing(__waffle_runtime_signal(sig, 3));
+  int result = check_fork_landing(__waffle_runtime_signal(sig, RP_SIGNAL_RAISE));
   return result < 0 ? fail(result) : 0;
 }
 
