@@ -122,7 +122,7 @@ int fchdir(int);
 int chdir(const char *);
 char *getcwd(char *, size_t);
 
-/* Declared for Preview 1 where waffle_alarm.c returns 0 (no interval timers). */
+/* Declared for Preview 1 where waffle-timers.c implements alarm over runtime_proc.itimer_set. */
 #if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 unsigned alarm(unsigned);
 #endif

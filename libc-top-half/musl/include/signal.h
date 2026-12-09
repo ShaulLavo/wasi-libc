@@ -33,6 +33,7 @@ extern "C" {
 #define __NEED_pid_t
 #define __NEED_uid_t
 #define __NEED_pthread_t
+#define __NEED_pthread_attr_t
 #define __NEED_clock_t
 #define __NEED_sigset_t
 
@@ -195,7 +196,6 @@ struct sigaction {
 #define SA_UNSUPPORTED 0x00000400
 #define SA_EXPOSE_TAGBITS 0x00000800
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no sigevent */
 struct sigevent {
 	union sigval sigev_value;
 	int sigev_signo;
@@ -218,7 +218,6 @@ struct sigevent {
 #define SIGEV_NONE 1
 #define SIGEV_THREAD 2
 #define SIGEV_THREAD_ID 4
-#endif
 
 #ifdef __wasilibc_unmodified_upstream /* WASI has no realtime signals */
 int __libc_current_sigrtmin(void);

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <wasi/waffle_fork.h>
 #include <wasi/waffle_process.h>
@@ -59,6 +60,9 @@ RUNTIME_PROC("start_status") extern int32_t
     __waffle_rp_start_status(int32_t pid);
 RUNTIME_PROC("release_start_status") extern int32_t
     __waffle_rp_release_start_status(int32_t pid);
+RUNTIME_PROC("clock_nanosleep") extern int32_t
+    __waffle_rp_clock_nanosleep(int32_t clock_id, int32_t flags,
+                                const void *req, void *rem);
 
 // Pull libc's TTY hooks object when waffle-process.o is linked; --gc-sections
 // drops this pointer and any unused runtime_proc.tty_* imports.
@@ -351,6 +355,37 @@ pid_t waitpid(pid_t pid, int *status, int options) {
 }
 
 pid_t wait(int *status) { return waitpid(-1, status, 0); }
+
+struct waffle_raw_timespec {
+  int64_t tv_sec;
+  int32_t tv_nsec;
+  int32_t _pad;
+};
+_Static_assert(sizeof(struct waffle_raw_timespec) == 16,
+               "waffle_raw_timespec must be 16 bytes");
+
+int __waffle_clock_nanosleep_hook(int32_t clock_id, int flags,
+                                  const struct timespec *rqtp,
+                                  struct timespec *rmtp) {
+  if (rqtp == NULL)
+    return EFAULT;
+  if (rqtp->tv_sec < 0 || rqtp->tv_nsec < 0 || rqtp->tv_nsec >= 1000000000L)
+    return EINVAL;
+  struct waffle_raw_timespec raw_req = {
+      .tv_sec = (int64_t)rqtp->tv_sec,
+      .tv_nsec = (int32_t)rqtp->tv_nsec,
+      ._pad = 0,
+  };
+  struct waffle_raw_timespec raw_rem = {0, 0, 0};
+  int write_rem = (flags & TIMER_ABSTIME) == 0 && rmtp != NULL;
+  int32_t rc = __waffle_rp_clock_nanosleep(clock_id, flags, &raw_req,
+                                           write_rem ? &raw_rem : NULL);
+  if (rc == -EINTR && write_rem) {
+    rmtp->tv_sec = (time_t)raw_rem.tv_sec;
+    rmtp->tv_nsec = (long)raw_rem.tv_nsec;
+  }
+  return rc < 0 ? -rc : 0;
+}
 
 struct json_buf {
   char *data;
