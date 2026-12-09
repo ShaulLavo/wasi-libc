@@ -561,4 +561,8 @@ EOF
   fi
 fi
 
+# 11. Link closure: archives and opt-in objects resolve on their own, and headers declare only
+#     functions the sysroot defines.
+bash "$(dirname "${BASH_SOURCE[0]}")/check-sysroot-closure.sh" "$sysroot" "$target"
+
 echo "All Waffle sysroot smoke proofs passed for $target."

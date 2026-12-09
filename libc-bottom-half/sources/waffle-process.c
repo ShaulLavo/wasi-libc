@@ -1,7 +1,7 @@
 // Waffle's POSIX process surface over the runtime_proc kernel imports.
 // Linking waffle-process.o replaces libc.a's stock WASI pipe, dup and
-// close-on-exec behaviour and adds getpid, getppid, kill, wait, waitpid and
-// waitid.
+// close-on-exec behaviour and adds getpid, getppid, kill, wait, waitpid,
+// waitid, posix_spawn and the exec family.
 #define _GNU_SOURCE
 #include <wasi/api.h>
 #if !defined(__wasip1__)
@@ -877,3 +877,11 @@ int execvp(const char *file, char *const argv[]) {
   errno = seen_eacces ? EACCES : ENOENT;
   return -1;
 }
+
+// musl's exec wrappers, built here beside the execve and execvp they call, so a
+// link without waffle-process.o gets no exec function at all instead of an
+// execv that cannot resolve execve.
+#include "../../libc-top-half/musl/src/process/execl.c"
+#include "../../libc-top-half/musl/src/process/execle.c"
+#include "../../libc-top-half/musl/src/process/execlp.c"
+#include "../../libc-top-half/musl/src/process/execv.c"

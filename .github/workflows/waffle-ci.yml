@@ -30,6 +30,30 @@ jobs:
         target: [wasm32-wasip1, wasm32-wasip1-threads]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit's first parent is the base the link-surface check compares against.
+          fetch-depth: 2
+
+      # Header declarations nothing defines ("-" in scripts/link-surface) only ever shrink. The
+      # pull request's merge commit has the base it was built on as its first parent.
+      - name: Reject new undefined header declarations
+        if: github.event_name == 'pull_request'
+        env:
+          SURFACE: scripts/link-surface/${{ matrix.target }}.txt
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "HEAD^1:$SURFACE" 2>/dev/null; then
+            echo "The base branch has no $SURFACE yet."
+            exit 0
+          fi
+          added=$(comm -13 <(git show "HEAD^1:$SURFACE" | grep ' -$' | sort) \
+            <(grep ' -$' "$SURFACE" | sort))
+          if [[ -n "$added" ]]; then
+            echo "::error::$SURFACE gained declarations that nothing defines:"
+            printf '%s\n' "$added"
+            exit 1
+          fi
 
       - name: Install ninja-build
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
