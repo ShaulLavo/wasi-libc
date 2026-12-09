@@ -10,9 +10,9 @@ set -euo pipefail
 #    fails here instead of in the first program that calls it.
 # 2. Every function a public header declares links. Build systems probe for functions by
 #    compiling against the headers alone (CPython's PY_CHECK_FUNC, for one), so a declaration
-#    the stock link cannot resolve turns into a link error in the program. The archives make up
-#    the stock link; every declared function they lack is recorded in
-#    scripts/link-surface/<target>.txt with the opt-in objects that define it, or "-" when
+#    the stock link cannot resolve turns into a link error in the program. libc.a is the only
+#    library clang links by default; every declared function it lacks is recorded in
+#    scripts/link-surface/<target>.txt with the objects and archives that define it, or "-" when
 #    nothing does (gaps inherited from upstream wasi-libc). The file must match exactly, so a
 #    function moving into an opt-in object shows up in review, and CI rejects new "-" lines.
 
@@ -107,8 +107,8 @@ stock = set()
 optional = {}
 for path in pathlib.Path(defined_dir).iterdir():
     names = set(path.read_text().split())
-    if path.suffix == ".a":
-        stock |= names
+    if path.name == "libc.a":
+        stock = names
         continue
     optional[path.name] = names
 lines = []
@@ -120,7 +120,7 @@ added = sorted(set(lines) - set(recorded))
 removed = sorted(set(recorded) - set(lines))
 if added or removed:
     print(f"FAIL: the link surface differs from {surface_path}"
-          " (name, then the opt-in objects that define it, or - for none):", file=sys.stderr)
+          " (name, then the objects and archives that define it, or - for none):", file=sys.stderr)
     for line in removed:
         print(f"- {line}", file=sys.stderr)
     for line in added:

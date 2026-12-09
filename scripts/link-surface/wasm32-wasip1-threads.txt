@@ -5,6 +5,7 @@ _setjmp -
 adjtimex -
 alloca -
 call_once -
+clock libwasi-emulated-process-clocks.a
 clock_adjtime -
 cnd_broadcast -
 cnd_destroy -
@@ -13,6 +14,10 @@ cnd_signal -
 cnd_timedwait -
 cnd_wait -
 cuserid -
+dlclose libdl.a
+dlerror libdl.a
+dlopen libdl.a
+dlsym libdl.a
 err -
 errx -
 eventfd -
@@ -31,7 +36,9 @@ getlogin -
 getlogin_r -
 getpgid waffle-process.o
 getpgrp waffle-process.o
+getpid libwasi-emulated-getpid.a waffle-process.o
 getppid waffle-process.o
+getrusage libwasi-emulated-process-clocks.a
 getsid waffle-process.o
 isastream -
 kill waffle-process.o
@@ -43,6 +50,8 @@ mincore -
 mlock -
 mlock2 -
 mlockall -
+mmap libwasi-emulated-mman.a
+mprotect libwasi-emulated-mman.a
 mq_close -
 mq_getattr -
 mq_notify -
@@ -58,6 +67,7 @@ msync -
 mtx_unlock -
 munlock -
 munlockall -
+munmap libwasi-emulated-mman.a
 ns_get16 -
 ns_get32 -
 ns_initparse -
@@ -97,11 +107,13 @@ setpgid waffle-process.o
 setsid waffle-process.o
 shm_open -
 shm_unlink -
+siglongjmp libsetjmp.a
 sigsetjmp -
 sysinfo -
 system -
 thrd_create -
 thrd_exit -
+times libwasi-emulated-process-clocks.a
 tmpfile -
 tmpnam -
 tss_create -
