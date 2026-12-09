@@ -476,6 +476,22 @@ if printf '%s\n' "$resolver_info" | grep -q '^IMPORT=runtime_proc\.'; then
   echo "FAIL: resolver guest leaked runtime_proc imports" >&2
   exit 1
 fi
+# libc.a's stubs are weak, so musl's resolver wins with -lc before the object and with the whole
+# archive forced in.
+for order in lc-first whole-archive; do
+  if [[ "$order" == lc-first ]]; then
+    order_inputs=("$work/resolver.c" -lc "$libdir/waffle-sockets.o")
+  else
+    order_inputs=("$work/resolver.c" -Wl,--whole-archive -lc -Wl,--no-whole-archive "$libdir/waffle-sockets.o")
+  fi
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 \
+    -Wl,--gc-sections -Wl,--max-memory=268435456 -Wl,-Map="$work/resolver-$order.map" \
+    "${order_inputs[@]}" -o "$work/resolver-$order.wasm"
+  if ! grep -Fq 'waffle-sockets.o:(getaddrinfo)' "$work/resolver-$order.map"; then
+    echo "FAIL: the $order resolver link did not take getaddrinfo from waffle-sockets.o" >&2
+    exit 1
+  fi
+done
 
 # 4d. h_errno is one thread-local definition in libc.a, shared by herror there and the resolver in
 #     waffle-sockets.o. A stock guest links herror and h_errno with no runtime_net imports. On the
