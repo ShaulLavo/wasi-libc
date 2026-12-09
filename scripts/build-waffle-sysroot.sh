@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deterministic builder and packager for Waffle's wasm32-wasip1 sysroot.
+# Deterministic builder and packager for Waffle's wasm32-wasip1 and wasm32-wasip1-threads sysroots.
 # Usage:
-#   build-waffle-sysroot.sh --sysroot NEW_OUTPUT_DIR
-#   build-waffle-sysroot.sh --tarball OUTPUT.tar.gz [--manifest OUTPUT.json] [--tag TAG] [--commit SHA]
+#   build-waffle-sysroot.sh [--target TRIPLE] --sysroot NEW_OUTPUT_DIR
+#   build-waffle-sysroot.sh [--target TRIPLE] --tarball OUTPUT.tar.gz [--manifest OUTPUT.json] [--tag TAG] [--commit SHA]
 #   build-waffle-sysroot.sh --source-tarball OUTPUT.tar.gz --commit SHA
 
 readonly repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 readonly sdk=${WASI_SDK_PATH:-/work/cache/wasi-sdk-34.0-x86_64-linux}
 readonly upstream_revision=2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13
-readonly target_triple=wasm32-wasip1
+readonly SUPPORTED_TARGETS=(wasm32-wasip1 wasm32-wasip1-threads)
+target_triple=wasm32-wasip1
 readonly wasi_sdk_version=34.0
 readonly wasi_sdk_libc_rev=2e6fb9d8ee0c
 
@@ -22,23 +23,25 @@ else
   readonly scratch=${TMPDIR:-/tmp}
 fi
 
-readonly REQUIRED_SYSROOT_OUTPUTS=(
-  "include/wasm32-wasip1/stdio.h"
-  "lib/wasm32-wasip1/crt1-command.o"
-  "lib/wasm32-wasip1/crt1-reactor.o"
-  "lib/wasm32-wasip1/crt1.o"
-  "lib/wasm32-wasip1/libc.a"
-  "lib/wasm32-wasip1/libsetjmp.a"
-  "lib/wasm32-wasip1/libwasi-emulated-getpid.a"
-  "lib/wasm32-wasip1/libwasi-emulated-mman.a"
-  "lib/wasm32-wasip1/libwasi-emulated-process-clocks.a"
-  "lib/wasm32-wasip1/libwasi-emulated-signal.a"
-  "lib/wasm32-wasip1/waffle-command-cwd.o"
-  "lib/wasm32-wasip1/waffle-fork.o"
-  "lib/wasm32-wasip1/waffle-locks.o"
-  "lib/wasm32-wasip1/waffle-process.o"
-  "lib/wasm32-wasip1/waffle-sockets.o"
-)
+required_sysroot_outputs() {
+  REQUIRED_SYSROOT_OUTPUTS=(
+    "include/${target_triple}/stdio.h"
+    "lib/${target_triple}/crt1-command.o"
+    "lib/${target_triple}/crt1-reactor.o"
+    "lib/${target_triple}/crt1.o"
+    "lib/${target_triple}/libc.a"
+    "lib/${target_triple}/libsetjmp.a"
+    "lib/${target_triple}/libwasi-emulated-getpid.a"
+    "lib/${target_triple}/libwasi-emulated-mman.a"
+    "lib/${target_triple}/libwasi-emulated-process-clocks.a"
+    "lib/${target_triple}/libwasi-emulated-signal.a"
+    "lib/${target_triple}/waffle-command-cwd.o"
+    "lib/${target_triple}/waffle-fork.o"
+    "lib/${target_triple}/waffle-locks.o"
+    "lib/${target_triple}/waffle-process.o"
+    "lib/${target_triple}/waffle-sockets.o"
+  )
+}
 
 mode=
 output=
@@ -48,6 +51,10 @@ commit=
 
 while (($# > 0)); do
   case "$1" in
+    --target)
+      target_triple=${2:?missing --target triple}
+      shift 2
+      ;;
     --sysroot)
       mode=sysroot
       output=${2:?missing --sysroot path}
@@ -86,6 +93,13 @@ if [[ -z "$mode" || -z "$output" ]]; then
   echo "Usage: build-waffle-sysroot.sh (--sysroot DIR | --tarball FILE | --source-tarball FILE --commit SHA)" >&2
   exit 1
 fi
+
+if [[ ! " ${SUPPORTED_TARGETS[*]} " =~ " ${target_triple} " ]]; then
+  echo "Unsupported --target: $target_triple (expected one of: ${SUPPORTED_TARGETS[*]})" >&2
+  exit 1
+fi
+readonly target_triple
+required_sysroot_outputs
 
 if [[ "$mode" == "source-tarball" ]]; then
   if [[ -z "$commit" || ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then

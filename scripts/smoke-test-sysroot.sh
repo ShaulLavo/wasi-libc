@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Smoke-compile and import-isolation proofs for a built Waffle wasm32-wasip1 sysroot.
-# Usage: smoke-test-sysroot.sh SYSROOT_DIR
+# Smoke-compile and import-isolation proofs for a built Waffle sysroot.
+# Usage: smoke-test-sysroot.sh SYSROOT_DIR [wasm32-wasip1|wasm32-wasip1-threads]
 
-readonly sysroot=${1:?Usage: smoke-test-sysroot.sh SYSROOT_DIR}
+readonly sysroot=${1:?Usage: smoke-test-sysroot.sh SYSROOT_DIR [TARGET]}
+readonly target=${2:-wasm32-wasip1}
 readonly sdk=${WASI_SDK_PATH:-/work/cache/wasi-sdk-34.0-x86_64-linux}
 readonly clang="$sdk/bin/clang"
 readonly objdump="$sdk/bin/llvm-objdump"
-readonly libdir="$sysroot/lib/wasm32-wasip1"
+readonly libdir="$sysroot/lib/$target"
 
 if [[ -n "${WASI_LIBC_SCRATCH_ROOT:-}" ]]; then
   readonly scratch=$WASI_LIBC_SCRATCH_ROOT
@@ -155,7 +156,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--max-memory=268435456 "$work/stock.c" -o "$work/stock.wasm"
 stock_info=$(inspect_wasm "$work/stock.wasm")
 if printf '%s\n' "$stock_info" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
@@ -176,7 +177,7 @@ if ! printf '%s\n' "$stock_info" | grep -qx 'IMPORT=wasi_snapshot_preview1.fd_fd
 fi
 
 # 2. Command-cwd guest: imports runtime_proc.cwd and calls __waffle_init_command_cwd from _start.
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--max-memory=268435456 "$work/stock.c" "$libdir/waffle-command-cwd.o" \
   -o "$work/command-cwd.wasm"
 cwd_info=$(inspect_wasm "$work/command-cwd.wasm")
@@ -197,7 +198,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -D_WAFFLE_FORK_PROFILE \
   -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
   -Wl,--max-memory=268435456 \
@@ -226,7 +227,7 @@ fi
 
 # 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket()/sendmsg()/recvmsg()
 #    keep runtime_net imports with zero runtime_proc leakage.
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/stock.c" "$libdir/waffle-sockets.o" -o "$work/sockets-unused.wasm"
 if inspect_wasm "$work/sockets-unused.wasm" | grep -q '^IMPORT=runtime_net\.'; then
@@ -256,7 +257,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sockets-used.c" "$libdir/waffle-sockets.o" -o "$work/sockets-used.wasm"
 sock_info=$(inspect_wasm "$work/sockets-used.wasm")
@@ -287,7 +288,7 @@ cat > "$work/abort-only.c" <<'EOF'
 #include <stdlib.h>
 int main(void) { abort(); }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/abort-only.c" "$libdir/waffle-command-cwd.o" -o "$work/abort-only.wasm"
 abort_info=$(inspect_wasm "$work/abort-only.wasm")
@@ -304,7 +305,7 @@ cat > "$work/raise-only.c" <<'EOF'
 #include <signal.h>
 int main(void) { return raise(SIGTERM); }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/raise-only.c" -o "$work/raise-only.wasm"
 raise_info=$(inspect_wasm "$work/raise-only.wasm")
@@ -326,7 +327,7 @@ int main(void) {
   abort();
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/signal-func-only.c" -o "$work/signal-func-only.wasm"
 sigfn_info=$(inspect_wasm "$work/signal-func-only.wasm")
@@ -368,7 +369,7 @@ int main(void) {
   return pause();
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
@@ -412,7 +413,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/wait-spawn.c" "$libdir/waffle-process.o" -o "$work/wait-spawn.wasm"
 wait_info=$(inspect_wasm "$work/wait-spawn.wasm")
@@ -458,7 +459,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/timers.c" -o "$work/timers.wasm"
 timers_info=$(inspect_wasm "$work/timers.wasm")
@@ -491,7 +492,7 @@ int main(void) {
   return 0;
 }
 EOF
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sleep-only.c" "$libdir/waffle-process.o" -o "$work/sleep-process.wasm"
 sleep_proc_info=$(inspect_wasm "$work/sleep-process.wasm")
@@ -506,7 +507,7 @@ if [[ "$sleep_rp_imports" != "IMPORT=runtime_proc.clock_nanosleep:(i32,i32,i32,i
 fi
 
 # 9. Stock WASI sleep guest (without waffle-process.o): uses poll_oneoff, zero runtime_proc imports.
-"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
   "$work/sleep-only.c" -o "$work/sleep-stock.wasm"
 sleep_stock_info=$(inspect_wasm "$work/sleep-stock.wasm")
@@ -519,4 +520,45 @@ if printf '%s\n' "$sleep_stock_info" | grep -q '^IMPORT=runtime_proc\.'; then
   exit 1
 fi
 
-echo "All 9 Waffle sysroot smoke proofs passed."
+# 10. Threads target only: a pthread + sigaction guest imports wasi.thread-spawn, exports
+# wasi_thread_start, and serializes sigaction() with a real atomic lock (I11 on shared memory).
+if [[ "$target" == "wasm32-wasip1-threads" ]]; then
+  cat > "$work/threads.c" <<'EOF'
+#include <pthread.h>
+#include <signal.h>
+static void on_usr1(int sig) { (void)sig; }
+static void *worker(void *arg) {
+  struct sigaction sa = {0};
+  sa.sa_handler = on_usr1;
+  sigaction(SIGUSR1, &sa, 0);
+  return arg;
+}
+int main(void) {
+  pthread_t t;
+  if (pthread_create(&t, 0, worker, 0) != 0) return 1;
+  return pthread_join(t, 0);
+}
+EOF
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 -pthread \
+    -Wl,--max-memory=268435456 "$work/threads.c" "$libdir/waffle-command-cwd.o" \
+    -o "$work/threads.wasm"
+  threads_info=$(inspect_wasm "$work/threads.wasm")
+  if ! printf '%s\n' "$threads_info" | grep -qx 'IMPORT=wasi.thread-spawn:(i32)->(i32)'; then
+    echo "FAIL: threads guest missing wasi.thread-spawn import" >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$threads_info" | grep -qx 'EXPORT=0:wasi_thread_start:(i32,i32)->()'; then
+    echo "FAIL: threads guest missing wasi_thread_start export" >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$threads_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; then
+    echo "FAIL: threads guest linking sigaction() missing __waffle_signal_dispatch export" >&2
+    exit 1
+  fi
+  if ! "$objdump" --disassemble-symbols=__sigaction "$work/threads.wasm" | grep -q 'memory.atomic.wait32'; then
+    echo "FAIL: threads guest sigaction() does not take an atomic lock" >&2
+    exit 1
+  fi
+fi
+
+echo "All Waffle sysroot smoke proofs passed for $target."
