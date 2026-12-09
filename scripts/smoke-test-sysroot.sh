@@ -167,7 +167,7 @@ if printf '%s\n' "$stock_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; t
   echo "FAIL: stock WASI guest unexpectedly exported __waffle_signal_dispatch" >&2
   exit 1
 fi
-if ! "$objdump" --disassemble-symbols=__wasilibc_populate_preopens "$work/stock.wasm" | grep -q 'call'; then
+if ! "$objdump" --disassemble-symbols=__wasilibc_populate_preopens "$work/stock.wasm" | grep 'call' >/dev/null; then
   echo "FAIL: stock WASI guest missing __wasilibc_populate_preopens" >&2
   exit 1
 fi
@@ -346,7 +346,7 @@ if [[ -z "$waffle_abort_idx" ]]; then
   echo "FAIL: signal()-only guest without command-cwd is missing __waffle_abort function" >&2
   exit 1
 fi
-if ! "$objdump" --disassemble-symbols=abort "$work/signal-func-only.wasm" | grep -Eq "call[[:space:]]+${waffle_abort_idx}([[:space:]]|$)"; then
+if ! "$objdump" --disassemble-symbols=abort "$work/signal-func-only.wasm" | grep -E "call[[:space:]]+${waffle_abort_idx}([[:space:]]|$)" >/dev/null; then
   echo "FAIL: signal()-only guest abort() does not call __waffle_abort (index ${waffle_abort_idx})" >&2
   exit 1
 fi
@@ -555,7 +555,7 @@ EOF
     echo "FAIL: threads guest linking sigaction() missing __waffle_signal_dispatch export" >&2
     exit 1
   fi
-  if ! "$objdump" --disassemble-symbols=__sigaction "$work/threads.wasm" | grep -q 'memory.atomic.wait32'; then
+  if ! "$objdump" --disassemble-symbols=__sigaction "$work/threads.wasm" | grep 'memory.atomic.wait32' >/dev/null; then
     echo "FAIL: threads guest sigaction() does not take an atomic lock" >&2
     exit 1
   fi
