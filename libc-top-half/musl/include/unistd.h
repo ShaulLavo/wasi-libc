@@ -145,7 +145,7 @@ pid_t __waffle_fork(int);
   else __waffle_s = 0;                                                 \
   __waffle_fork(__waffle_s); })
 #endif
-/* Waffle's waffle-process.o provides execve and execvp; libc.a provides the wrappers. */
+/* Waffle's waffle-process.o provides every exec function; libc.a provides none. */
 int execve(const char *, char *const [], char *const []);
 int execv(const char *, char *const []);
 int execle(const char *, const char *, ...);

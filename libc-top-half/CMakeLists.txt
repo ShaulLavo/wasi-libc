@@ -465,10 +465,6 @@ list(APPEND top_half_sources
   musl/src/signal/sigismember.c
   musl/src/signal/signal.c
   musl/src/signal/sigprocmask.c
-  musl/src/process/execl.c
-  musl/src/process/execle.c
-  musl/src/process/execlp.c
-  musl/src/process/execv.c
   musl/src/process/posix_spawnattr_destroy.c
   musl/src/process/posix_spawnattr_getflags.c
   musl/src/process/posix_spawnattr_getpgroup.c
@@ -493,6 +489,19 @@ list(APPEND top_half_sources
   musl/src/network/gai_strerror.c
   musl/src/network/hstrerror.c
 )
+
+# Waffle: the rest of <netdb.h> on Preview 1. musl's protocol table and its
+# empty host, network and service databases need no kernel; the resolvers are
+# stubs in waffle_netdb_stubs.c.
+if (WASI STREQUAL "p1")
+  list(APPEND top_half_sources
+    musl/src/network/ent.c
+    musl/src/network/herror.c
+    musl/src/network/netname.c
+    musl/src/network/proto.c
+    musl/src/network/serv.c
+  )
+endif()
 
 if (TARGET_TRIPLE MATCHES "wasip1-threads")
   # pthreads functions needed for actual thread support
