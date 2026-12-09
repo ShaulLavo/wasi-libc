@@ -33,7 +33,8 @@ else
   readonly scratch=${TMPDIR:-/tmp}
 fi
 
-readonly work=$(mktemp -d "$scratch/waffle-sysroot-closure-XXXXXX")
+work=$(mktemp -d "$scratch/waffle-sysroot-closure-XXXXXX")
+readonly work
 trap 'rm -rf -- "$work"' EXIT
 
 # --fatal-warnings: a signature mismatch makes wasm-ld replace the call with a trap and warn.
