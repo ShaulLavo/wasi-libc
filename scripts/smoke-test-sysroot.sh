@@ -138,7 +138,7 @@ for imp in imports:
     print(f"IMPORT={imp}")
 for exp in exports:
     print(f"EXPORT={exp}")
-for fname in ("__waffle_abort", "abort"):
+for fname in ("__waffle_abort", "abort", "__waffle_runtime_signal"):
     if fname in func_names:
         print(f"FUNC={fname}:{func_names[fname]}")
 PY
@@ -311,17 +311,47 @@ if printf '%s\n' "$abort_info" | grep -q '^IMPORT=runtime_proc\.signal_mask'; th
   echo "FAIL: abort-only command unexpectedly imported runtime_proc.signal_mask" >&2
   exit 1
 fi
-abort_body=$("$objdump" --disassemble-symbols=__waffle_abort "$work/abort-only.wasm")
-for mode in 3 9; do
-  if ! printf '%s\n' "$abort_body" | grep -Eq "i32\.const[[:space:]]+${mode}([[:space:]]|$)"; then
-    echo "FAIL: __waffle_abort never passes runtime_proc.signal mode ${mode}" >&2
-    exit 1
-  fi
-done
-if "$sdk/bin/llvm-nm" "$libdir/libc.a" 2>/dev/null | grep -q '__waffle_signal_reset_abort'; then
-  echo "FAIL: libc.a still defines or references __waffle_signal_reset_abort" >&2
+# __waffle_abort must call signal(SIGABRT, RAISE) and then signal(SIGABRT, ABORT):
+# the RAISE runs an installed handler before ABORT ends the process. List every
+# (signal, mode) pair it passes straight to the runtime_proc.signal import.
+modes_header="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libc-bottom-half/headers/private/wasi/waffle_signal_modes.h"
+rp_mode() {
+  sed -n "s/^#define $1 \([0-9][0-9]*\)\$/\1/p" "$modes_header"
+}
+readonly sigabrt=6
+readonly rp_signal_raise=$(rp_mode RP_SIGNAL_RAISE)
+readonly rp_signal_abort=$(rp_mode RP_SIGNAL_ABORT)
+if [[ -z "$rp_signal_raise" || -z "$rp_signal_abort" ]]; then
+  echo "FAIL: cannot read RP_SIGNAL_RAISE and RP_SIGNAL_ABORT from $modes_header" >&2
   exit 1
 fi
+signal_import_idx=$(printf '%s\n' "$abort_info" | sed -n 's/^FUNC=__waffle_runtime_signal://p')
+if [[ -z "$signal_import_idx" ]]; then
+  echo "FAIL: abort-only command has no named runtime_proc.signal import" >&2
+  exit 1
+fi
+abort_disassembly=$("$objdump" --disassemble-symbols=__waffle_abort "$work/abort-only.wasm")
+abort_signal_calls=$(awk -F'\t' -v idx="$signal_import_idx" '
+  $2 == "i32.const" { first = second; second = $3; consts++; next }
+  $2 == "call" && $3 + 0 == idx && consts >= 2 { print first "," second }
+  NF >= 2 { consts = 0 }
+' <<<"$abort_disassembly")
+expected_abort_calls="$sigabrt,$rp_signal_raise
+$sigabrt,$rp_signal_abort"
+if [[ "$abort_signal_calls" != "$expected_abort_calls" ]]; then
+  echo "FAIL: __waffle_abort must call signal(SIGABRT, RAISE) then signal(SIGABRT, ABORT); got:" >&2
+  printf '%s\n' "$abort_signal_calls" >&2
+  exit 1
+fi
+# Capture the symbol list on its own so a failing llvm-nm stops the script, and
+# search it without a pipe that could end llvm-nm early.
+libc_symbols=$("$sdk/bin/llvm-nm" "$libdir/libc.a")
+case "$libc_symbols" in
+  *__waffle_signal_reset_abort*)
+    echo "FAIL: libc.a still defines or references __waffle_signal_reset_abort" >&2
+    exit 1
+    ;;
+esac
 
 cat > "$work/raise-only.c" <<'EOF'
 #include <signal.h>
