@@ -8,12 +8,13 @@ set -euo pipefail
 #    sysroot alone. --no-gc-sections makes wasm-ld report undefined symbols in code the program
 #    never calls, which an ordinary link drops, so an archive member that needs an opt-in object
 #    fails here instead of in the first program that calls it.
-# 2. Every function a public header declares is defined somewhere in the sysroot. Build systems
-#    probe for functions by compiling against the headers alone (CPython's PY_CHECK_FUNC, for
-#    one), so a declaration without a definition turns into a link error in the program.
-#    Upstream wasi-libc already declares some functions it never defines; those are listed in
-#    scripts/declared-undefined/<target>.txt. The list only shrinks: a new gap fails, and so
-#    does a listed name that is now defined.
+# 2. Every function a public header declares links. Build systems probe for functions by
+#    compiling against the headers alone (CPython's PY_CHECK_FUNC, for one), so a declaration
+#    the stock link cannot resolve turns into a link error in the program. The archives make up
+#    the stock link; every declared function they lack is recorded in
+#    scripts/link-surface/<target>.txt with the opt-in objects that define it, or "-" when
+#    nothing does (gaps inherited from upstream wasi-libc). The file must match exactly, so a
+#    function moving into an opt-in object shows up in review, and CI rejects new "-" lines.
 
 readonly sysroot=${1:?Usage: check-sysroot-closure.sh SYSROOT_DIR [TARGET]}
 readonly target=${2:-wasm32-wasip1}
@@ -22,7 +23,7 @@ readonly clang="$sdk/bin/clang"
 readonly nm="$sdk/bin/llvm-nm"
 readonly libdir="$sysroot/lib/$target"
 readonly includedir="$sysroot/include/$target"
-readonly baseline="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/declared-undefined/$target.txt"
+readonly surface="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/link-surface/$target.txt"
 
 if [[ -n "${WASI_LIBC_SCRATCH_ROOT:-}" ]]; then
   readonly scratch=$WASI_LIBC_SCRATCH_ROOT
@@ -35,7 +36,8 @@ fi
 readonly work=$(mktemp -d "$scratch/waffle-sysroot-closure-XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-link_flags=(--target="$target" --sysroot="$sysroot" -Wl,--no-gc-sections
+# --fatal-warnings: a signature mismatch makes wasm-ld replace the call with a trap and warn.
+link_flags=(--target="$target" --sysroot="$sysroot" -Wl,--no-gc-sections -Wl,--fatal-warnings
   -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false)
 if [[ "$target" == *-threads ]]; then
   link_flags+=(-pthread)
@@ -76,41 +78,54 @@ done
   -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj -Wno-#warnings \
   -Xclang -ast-dump=json -fsyntax-only "$work/all-headers.c" > "$work/ast.json"
 
+mkdir "$work/defined"
 for library in "$libdir"/*.a "$libdir"/*.o; do
-  "$nm" --defined-only --extern-only --format=just-symbols "$library" 2>/dev/null
-done | LC_ALL=C sort -u > "$work/defined.txt"
+  "$nm" --defined-only --extern-only --format=just-symbols "$library" 2>/dev/null |
+    LC_ALL=C sort -u > "$work/defined/$(basename "$library")"
+done
 
-python3 - "$work/ast.json" "$work/defined.txt" "$baseline" <<'PY' || failed=1
+python3 - "$work/ast.json" "$work/defined" "$surface" <<'PY' || failed=1
 import json
+import pathlib
 import sys
 
-ast_path, defined_path, baseline_path = sys.argv[1:]
-declared = set()
-for node in json.load(open(ast_path)).get("inner", []):
+ast_path, defined_dir, surface_path = sys.argv[1:]
+
+
+def is_declaration(node):
     if node.get("kind") != "FunctionDecl" or node.get("isImplicit"):
-        continue
+        return False
     if node.get("storageClass") == "static" or node.get("inline"):
-        continue
-    if any(child.get("kind") == "CompoundStmt" for child in node.get("inner", [])):
-        continue
+        return False
     if node["name"].startswith("__builtin"):
+        return False
+    return not any(child.get("kind") == "CompoundStmt" for child in node.get("inner", []))
+
+
+declared = {n["name"] for n in json.load(open(ast_path)).get("inner", []) if is_declaration(n)}
+stock = set()
+optional = {}
+for path in pathlib.Path(defined_dir).iterdir():
+    names = set(path.read_text().split())
+    if path.suffix == ".a":
+        stock |= names
         continue
-    declared.add(node["name"])
-defined = set(open(defined_path).read().split())
-known = set(open(baseline_path).read().split())
-missing = declared - defined
-new = sorted(missing - known)
-fixed = sorted(known - missing)
-if new:
-    print("FAIL: public headers declare functions the sysroot does not define:", file=sys.stderr)
-    for name in new:
-        print(f"  {name}", file=sys.stderr)
-if fixed:
-    print(f"FAIL: {baseline_path} lists names that are now defined or no longer declared;"
-          " remove them:", file=sys.stderr)
-    for name in fixed:
-        print(f"  {name}", file=sys.stderr)
-sys.exit(1 if new or fixed else 0)
+    optional[path.name] = names
+lines = []
+for name in sorted(declared - stock):
+    owners = sorted(obj for obj, names in optional.items() if name in names)
+    lines.append(f"{name} {' '.join(owners) or '-'}")
+recorded = [line for line in open(surface_path).read().splitlines() if line]
+added = sorted(set(lines) - set(recorded))
+removed = sorted(set(recorded) - set(lines))
+if added or removed:
+    print(f"FAIL: the link surface differs from {surface_path}"
+          " (name, then the opt-in objects that define it, or - for none):", file=sys.stderr)
+    for line in removed:
+        print(f"- {line}", file=sys.stderr)
+    for line in added:
+        print(f"+ {line}", file=sys.stderr)
+sys.exit(1 if added or removed else 0)
 PY
 
 if [[ "$failed" != 0 ]]; then

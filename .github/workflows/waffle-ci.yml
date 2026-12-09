@@ -31,6 +31,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Header declarations nothing defines ("-" in scripts/link-surface) only ever shrink.
+      - name: Reject new undefined header declarations
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          SURFACE: scripts/link-surface/${{ matrix.target }}.txt
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          if ! git cat-file -e "FETCH_HEAD:$SURFACE" 2>/dev/null; then
+            echo "The base branch has no $SURFACE yet."
+            exit 0
+          fi
+          added=$(comm -13 <(git show "FETCH_HEAD:$SURFACE" | grep ' -$' | LC_ALL=C sort) \
+            <(grep ' -$' "$SURFACE" | LC_ALL=C sort))
+          if [[ -n "$added" ]]; then
+            echo "::error::$SURFACE gained declarations that nothing defines:"
+            printf '%s\n' "$added"
+            exit 1
+          fi
+
       - name: Install ninja-build
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
 
