@@ -22,8 +22,12 @@ env:
 
 jobs:
   sysroot:
-    name: Build, reproducibility & smoke tests
+    name: Build, reproducibility & smoke tests (${{ matrix.target }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wasm32-wasip1, wasm32-wasip1-threads]
     steps:
       - uses: actions/checkout@v4
 
@@ -61,10 +65,12 @@ jobs:
           tar -cf - --exclude=.git . | tar -xf - -C "$RUNNER_TEMP/repro-b/src"
 
           bash "$RUNNER_TEMP/repro-a/src/scripts/build-waffle-sysroot.sh" \
+            --target "${{ matrix.target }}" \
             --tarball "$RUNNER_TEMP/sysroot-a.tar.gz" \
             --manifest "$RUNNER_TEMP/manifest-a.json" \
             --commit "$GITHUB_SHA"
           bash "$RUNNER_TEMP/repro-b/src/scripts/build-waffle-sysroot.sh" \
+            --target "${{ matrix.target }}" \
             --tarball "$RUNNER_TEMP/sysroot-b.tar.gz" \
             --manifest "$RUNNER_TEMP/manifest-b.json" \
             --commit "$GITHUB_SHA"
@@ -81,4 +87,4 @@ jobs:
           rm -rf "$RUNNER_TEMP/extracted"
           mkdir -p "$RUNNER_TEMP/extracted"
           tar -xzf "$RUNNER_TEMP/sysroot-a.tar.gz" -C "$RUNNER_TEMP/extracted"
-          bash scripts/smoke-test-sysroot.sh "$RUNNER_TEMP/extracted/sysroot"
+          bash scripts/smoke-test-sysroot.sh "$RUNNER_TEMP/extracted/sysroot" "${{ matrix.target }}"
