@@ -326,8 +326,19 @@ if (WASI STREQUAL "p1")
   # the program never reaches. wasm-ld -r rejects thread-local accesses to
   # symbols defined elsewhere, so __waffle_relocatable_object makes errno and
   # h_errno go through their accessors (musl/src/include/{errno,netdb}.h).
-  cmake_path(GET CMAKE_C_COMPILER PARENT_PATH compiler_dir)
-  find_program(WASM_LD wasm-ld HINTS ${compiler_dir} NO_DEFAULT_PATH REQUIRED)
+  # Ask the selected compiler which wasm-ld it links with, so a Clang
+  # reached through a symlink or wrapper still finds its own linker. A
+  # -DWASM_LD=<path> on the command line overrides the lookup.
+  if (NOT WASM_LD)
+    execute_process(
+      COMMAND ${CMAKE_C_COMPILER} --target=${TARGET_TRIPLE} --print-prog-name=wasm-ld
+      OUTPUT_VARIABLE WASM_LD
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      COMMAND_ERROR_IS_FATAL ANY)
+  endif()
+  if (NOT IS_ABSOLUTE "${WASM_LD}" OR NOT EXISTS "${WASM_LD}")
+    message(FATAL_ERROR "wasm-ld not found: ${CMAKE_C_COMPILER} reports '${WASM_LD}'")
+  endif()
   add_custom_command(
     OUTPUT ${crt_sysroot}/waffle-sockets.o
     COMMAND ${WASM_LD} -r -o ${crt_sysroot}/waffle-sockets.o

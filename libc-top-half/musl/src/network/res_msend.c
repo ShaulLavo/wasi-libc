@@ -37,6 +37,11 @@ static unsigned long mtime()
 
 static int start_tcp(struct pollfd *pfd, int family, const void *sa, socklen_t sl, const unsigned char *q, int ql)
 {
+	int r;
+	int fd = socket(family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+	pfd->fd = fd;
+	pfd->events = POLLOUT;
+#ifdef __wasilibc_unmodified_upstream // WASI has no TCP Fast Open
 	struct msghdr mh = {
 		.msg_name = (void *)sa,
 		.msg_namelen = sl,
@@ -45,11 +50,6 @@ static int start_tcp(struct pollfd *pfd, int family, const void *sa, socklen_t s
 			{ .iov_base = (uint8_t[]){ ql>>8, ql }, .iov_len = 2 },
 			{ .iov_base = (void *)q, .iov_len = ql } }
 	};
-	int r;
-	int fd = socket(family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-	pfd->fd = fd;
-	pfd->events = POLLOUT;
-#ifdef __wasilibc_unmodified_upstream // WASI has no TCP Fast Open
 	if (!setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN_CONNECT,
 	    &(int){1}, sizeof(int))) {
 		r = sendmsg(fd, &mh, MSG_FASTOPEN|MSG_NOSIGNAL);
