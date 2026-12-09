@@ -317,8 +317,9 @@ if printf '%s\n' "$sock_info" | grep -q '^EXPORT=0:__waffle_signal_dispatch'; th
   exit 1
 fi
 
-# 4c. Resolver: musl's resolver is in waffle-sockets.o and nowhere else. A stock link that calls
-#     it fails at link time instead of reaching a fallback, an unused opt-in link keeps none of it
+# 4c. Resolver: musl's resolver is in waffle-sockets.o. A stock link that calls the netdb
+#     functions gets libc.a's EAI_SYSTEM/ENOSYS stubs and no runtime_net imports, an unused
+#     opt-in link keeps none of the resolver
 #     under --gc-sections, and a used one imports runtime_net's datagram calls. With WASMTIME set,
 #     the used guest also runs: numeric, AI_NUMERICHOST, AI_PASSIVE and /etc/hosts lookups, the
 #     /etc/services database and getnameinfo, none of which reach the network.
@@ -418,21 +419,35 @@ int main(void) {
   return failed;
 }
 EOF
-resolver_stock_err="$work/resolver-stock.err"
-if "$clang" --target="$target" --sysroot="$sysroot" -O2 \
+cat > "$work/resolver-stock.c" <<'EOF'
+#include <errno.h>
+#include <netdb.h>
+#include <stdio.h>
+#include <sys/socket.h>
+
+int main(void) {
+  struct addrinfo *ai = (struct addrinfo *)1;
+  errno = 0;
+  int rc = getaddrinfo("localhost", "80", NULL, &ai);
+  int rc_errno = errno;
+  freeaddrinfo(NULL);
+  char host[NI_MAXHOST];
+  struct sockaddr sa = {0};
+  int ni = getnameinfo(&sa, sizeof sa, host, sizeof host, NULL, 0, 0);
+  int ok = rc == EAI_SYSTEM && rc_errno == ENOSYS && ai == NULL && ni == EAI_SYSTEM &&
+           gethostbyname("localhost") == NULL && h_errno == NO_RECOVERY &&
+           getservbyname("http", "tcp") == NULL;
+  printf("%s stock resolver stubs\n", ok ? "ok" : "FAIL");
+  return !ok;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
   -Wl,--gc-sections -Wl,--max-memory=268435456 \
-  "$work/resolver.c" -o "$work/resolver-stock.wasm" 2> "$resolver_stock_err"; then
-  echo "FAIL: a stock link resolved getaddrinfo without waffle-sockets.o" >&2
+  "$work/resolver-stock.c" -o "$work/resolver-stock.wasm"
+if inspect_wasm "$work/resolver-stock.wasm" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
+  echo "FAIL: a stock guest calling the netdb stubs imported runtime_*" >&2
   exit 1
 fi
-resolver_stock_errors=$(<"$resolver_stock_err")
-for symbol in getaddrinfo freeaddrinfo getnameinfo gethostbyname getservbyname res_mkquery dn_expand; do
-  if [[ "$resolver_stock_errors" != *"undefined symbol: $symbol"* ]]; then
-    echo "FAIL: a stock link that calls $symbol did not report it undefined:" >&2
-    cat "$resolver_stock_err" >&2
-    exit 1
-  fi
-done
 
 # The link maps name every function and data section kept from waffle-sockets.o.
 if grep -F 'waffle-sockets.o:(' "$work/sockets-unused.map" >&2; then
@@ -519,6 +534,11 @@ if [[ -n "${WASMTIME:-}" ]]; then
     "$work/resolver.wasm" > "$work/resolver.out" 2>&1; then
     echo "FAIL: the resolver guest failed under Wasmtime:" >&2
     cat "$work/resolver.out" >&2
+    exit 1
+  fi
+  if ! "$WASMTIME" run "${wasmtime_flags[@]}" "$work/resolver-stock.wasm" > "$work/resolver-stock.out" 2>&1; then
+    echo "FAIL: the stock resolver stub guest failed under Wasmtime:" >&2
+    cat "$work/resolver-stock.out" >&2
     exit 1
   fi
   if [[ "$target" != *-threads ]]; then

@@ -204,6 +204,7 @@ if (WASI STREQUAL "p1")
     sources/waffle_chown.c
     sources/waffle_group.c
     sources/waffle_h_errno.c
+    sources/waffle_netdb_stubs.c
   )
 endif()
 
