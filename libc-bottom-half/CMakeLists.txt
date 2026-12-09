@@ -200,7 +200,7 @@ if (WASI STREQUAL "p1")
     sources/__waffle_locks_default.c
     sources/__waffle_sockets_default.c
     sources/flock.c
-    sources/waffle_alarm.c
+    sources/waffle-timers.c
     sources/waffle_chown.c
     sources/waffle_group.c
     sources/waffle_netdb_stubs.c
@@ -219,6 +219,8 @@ set_source_files_properties(sources/wasip2.c PROPERTIES
 set_source_files_properties(sources/wasip3.c PROPERTIES
   COMPILE_OPTIONS -fvisibility=hidden)
 set_source_files_properties(sources/waffle-signal-ops.c PROPERTIES
+  COMPILE_OPTIONS -ffunction-sections)
+set_source_files_properties(sources/waffle-timers.c PROPERTIES
   COMPILE_OPTIONS -ffunction-sections)
 
 add_object_library(bottom-half ${bottom_half_sources})
@@ -279,7 +281,7 @@ if (WASI STREQUAL "p1")
   add_library(waffle-process OBJECT sources/waffle-process.c)
   target_link_libraries(waffle-process PRIVATE musl-top-half-interface)
   set_pic(waffle-process)
-  target_compile_options(waffle-process PRIVATE -fvisibility=default -fno-lto)
+  target_compile_options(waffle-process PRIVATE -fvisibility=default -fno-lto -ffunction-sections)
   target_include_directories(waffle-process PRIVATE headers/private)
   target_compile_definitions(waffle-process PRIVATE _WASI_EMULATED_SIGNAL)
   add_custom_command(

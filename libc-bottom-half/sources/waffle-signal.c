@@ -206,6 +206,7 @@ __waffle_signal_dispatch_impl(void) {
     info.si_signo = sig;
     info.si_code = raw.code;
     if (raw.code == SI_TIMER) {
+      info.si_timerid = raw.pid;
       info.si_overrun = raw.overrun;
       info.si_int = (int)raw.val_lo;
     } else {

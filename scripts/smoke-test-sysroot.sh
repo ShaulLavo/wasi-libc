@@ -430,4 +430,93 @@ if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):
   exit 1
 fi
 
-echo "All 6 Waffle sysroot smoke proofs passed."
+# 7. Timers guest: exact 7 runtime_proc timer import signatures.
+cat > "$work/timers.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#include <signal.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+int main(void) {
+  (void)alarm(1);
+  struct itimerval it = {{0, 0}, {0, 1000}};
+  struct itimerval old = {{0, 0}, {0, 0}};
+  (void)setitimer(ITIMER_REAL, &it, &old);
+  (void)getitimer(ITIMER_REAL, &old);
+  timer_t tid = 0;
+  struct sigevent sev = {0};
+  sev.sigev_notify = SIGEV_SIGNAL;
+  sev.sigev_signo = SIGALRM;
+  sev.sigev_value.sival_int = 7;
+  (void)timer_create(CLOCK_MONOTONIC, &sev, &tid);
+  struct itimerspec its = {{0, 0}, {0, 1000}};
+  struct itimerspec oits = {{0, 0}, {0, 0}};
+  (void)timer_settime(tid, 0, &its, &oits);
+  (void)timer_gettime(tid, &oits);
+  (void)timer_getoverrun(tid);
+  (void)timer_delete(tid);
+  return 0;
+}
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/timers.c" -o "$work/timers.wasm"
+timers_info=$(inspect_wasm "$work/timers.wasm")
+for spec in \
+  "itimer_get:(i32,i32)->(i32)" \
+  "itimer_set:(i32,i32,i32)->(i32)" \
+  "timer_create:(i32,i32,i32,i32,i32,i32)->(i32)" \
+  "timer_settime:(i32,i32,i32,i32)->(i32)" \
+  "timer_gettime:(i32,i32)->(i32)" \
+  "timer_getoverrun:(i32)->(i32)" \
+  "timer_delete:(i32)->(i32)"; do
+  if ! printf '%s\n' "$timers_info" | grep -qx "IMPORT=runtime_proc.$spec"; then
+    echo "FAIL: timers guest missing runtime_proc.$spec import" >&2
+    exit 1
+  fi
+done
+
+# 8. Sleep-only guest linked with waffle-process.o + --gc-sections: imports exact
+#    runtime_proc.clock_nanosleep and zero timer imports.
+cat > "$work/sleep-only.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#include <unistd.h>
+int main(void) {
+  struct timespec req = {0, 1000};
+  struct timespec rem = {0, 0};
+  (void)clock_nanosleep(CLOCK_MONOTONIC, 0, &req, &rem);
+  (void)nanosleep(&req, &rem);
+  (void)sleep(0);
+  return 0;
+}
+EOF
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/sleep-only.c" "$libdir/waffle-process.o" -o "$work/sleep-process.wasm"
+sleep_proc_info=$(inspect_wasm "$work/sleep-process.wasm")
+if ! printf '%s\n' "$sleep_proc_info" | grep -qx 'IMPORT=runtime_proc.clock_nanosleep:(i32,i32,i32,i32)->(i32)'; then
+  echo "FAIL: sleep-only process guest missing runtime_proc.clock_nanosleep import" >&2
+  exit 1
+fi
+sleep_rp_imports=$(printf '%s\n' "$sleep_proc_info" | grep '^IMPORT=runtime_proc\.' || true)
+if [[ "$sleep_rp_imports" != "IMPORT=runtime_proc.clock_nanosleep:(i32,i32,i32,i32)->(i32)" ]]; then
+  echo "FAIL: sleep-only process guest imported unexpected runtime_proc functions: $sleep_rp_imports" >&2
+  exit 1
+fi
+
+# 9. Stock WASI sleep guest (without waffle-process.o): uses poll_oneoff, zero runtime_proc imports.
+"$clang" --target=wasm32-wasip1 --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 \
+  "$work/sleep-only.c" -o "$work/sleep-stock.wasm"
+sleep_stock_info=$(inspect_wasm "$work/sleep-stock.wasm")
+if ! printf '%s\n' "$sleep_stock_info" | grep -qx 'IMPORT=wasi_snapshot_preview1.poll_oneoff:(i32,i32,i32,i32)->(i32)'; then
+  echo "FAIL: stock WASI sleep guest missing wasi_snapshot_preview1.poll_oneoff import" >&2
+  exit 1
+fi
+if printf '%s\n' "$sleep_stock_info" | grep -q '^IMPORT=runtime_proc\.'; then
+  echo "FAIL: stock WASI sleep guest unexpectedly imported runtime_proc.*" >&2
+  exit 1
+fi
+
+echo "All 9 Waffle sysroot smoke proofs passed."

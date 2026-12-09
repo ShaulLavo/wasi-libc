@@ -13,15 +13,28 @@
 #ifdef __wasip1__
 static_assert(TIMER_ABSTIME == __WASI_SUBCLOCKFLAGS_SUBSCRIPTION_CLOCK_ABSTIME,
               "Value mismatch");
+// Waffle's waffle-process.o supplies the strong interruptible sleep hook over
+// runtime_proc.clock_nanosleep. Stock WASI links keep this weak symbol NULL
+// and fall back to __wasi_poll_oneoff with zero runtime_proc imports.
+__attribute__((__weak__)) extern int __waffle_clock_nanosleep_hook(
+    int32_t clock_id, int flags, const struct timespec *rqtp,
+    struct timespec *rmtp);
 #endif
 
 int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *rqtp,
                     struct timespec *rmtp) {
-  (void) rmtp;
   if ((flags & ~TIMER_ABSTIME) != 0)
     return EINVAL;
+  if (rqtp == NULL)
+    return EFAULT;
 
 #if defined(__wasip1__)
+  if (clock_id == NULL)
+    return EINVAL;
+  if (__waffle_clock_nanosleep_hook)
+    return __waffle_clock_nanosleep_hook((int32_t)clock_id->id, flags, rqtp,
+                                         rmtp);
+  (void) rmtp;
   // Prepare polling subscription.
   __wasi_subscription_t sub = {
       .u.tag = __WASI_EVENTTYPE_CLOCK,

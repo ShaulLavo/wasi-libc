@@ -133,7 +133,7 @@ int clock_nanosleep (clockid_t, int, const struct timespec *, struct timespec *)
 int clock_getcpuclockid (pid_t, clockid_t *);
 #endif
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no timers */
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 struct sigevent;
 int timer_create (clockid_t, struct sigevent *__restrict, timer_t *__restrict);
 int timer_delete (timer_t);

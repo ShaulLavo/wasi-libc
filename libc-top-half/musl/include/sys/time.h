@@ -19,7 +19,7 @@ struct itimerval {
 	struct timeval it_value;
 };
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no getitimer */
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 int getitimer (int, struct itimerval *);
 int setitimer (int, const struct itimerval *__restrict, struct itimerval *__restrict);
 #endif

@@ -2,12 +2,15 @@
 //
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <errno.h>
+#include <stdint.h>
 #include <time.h>
 #include <unistd.h>
 #include <wasi/version.h>
 
 unsigned int sleep(unsigned int seconds) {
   struct timespec ts = {.tv_sec = seconds, .tv_nsec = 0};
+  struct timespec rem = {.tv_sec = 0, .tv_nsec = 0};
   // FIXME(WebAssembly/WASI#857): wasip2/p3 only supports the monotonic clock for
   // sleeping.
   #if defined(__wasip1__)
@@ -17,7 +20,15 @@ unsigned int sleep(unsigned int seconds) {
   #else
   #error "Unsupported WASI version"
   #endif
-  if (clock_nanosleep(clock_id, 0, &ts, NULL) != 0)
+  int err = clock_nanosleep(clock_id, 0, &ts, &rem);
+  if (err == EINTR) {
+    if (rem.tv_sec <= 0)
+      return 0;
+    if ((uint64_t)rem.tv_sec > seconds)
+      return seconds;
+    return (unsigned int)rem.tv_sec;
+  }
+  if (err != 0)
     return seconds;
   return 0;
 }

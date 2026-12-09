@@ -33,6 +33,7 @@ extern "C" {
 #define __NEED_pid_t
 #define __NEED_uid_t
 #define __NEED_pthread_t
+#define __NEED_pthread_attr_t
 #define __NEED_clock_t
 #define __NEED_sigset_t
 
@@ -195,7 +196,7 @@ struct sigaction {
 #define SA_UNSUPPORTED 0x00000400
 #define SA_EXPOSE_TAGBITS 0x00000800
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no sigevent */
+#if defined(__wasilibc_unmodified_upstream) || defined(__wasip1__)
 struct sigevent {
 	union sigval sigev_value;
 	int sigev_signo;
