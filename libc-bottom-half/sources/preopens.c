@@ -259,6 +259,11 @@ int __wasilibc_find_relpath(const char *path, const char **abs_prefix,
 // See the documentation in libc-find-relpath.h.
 int __wasilibc_find_abspath(const char *path, const char **abs_prefix,
                             const char **relative_path) {
+  // An empty pathname names no file (POSIX), so it must not become a preopen's root.
+  if (path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
   __wasilibc_populate_preopens();
 
   // Strip leading `/` characters, the prefixes we're matching won't have

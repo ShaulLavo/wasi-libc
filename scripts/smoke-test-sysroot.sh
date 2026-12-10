@@ -445,6 +445,76 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2c. Empty pathnames name no file. Every path call resolved through the preopens fails ENOENT for
+#     "", with and without chdir.o, under a "/" preopen and a nested one; it never becomes the cwd
+#     or a preopen's root ("."). With WASMTIME set, the guests run.
+cat > "$work/empty-path.c" <<'EOF'
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int failures;
+static void expect_enoent(const char *what, int ret) {
+  if (ret != -1 || errno != ENOENT) {
+    printf("FAIL %s(\"\"): ret %d errno %d, want -1 ENOENT\n", what, ret, errno);
+    failures++;
+  }
+  errno = 0;
+}
+int main(void) {
+  struct stat st;
+  errno = 0;
+#ifdef WITH_CHDIR
+  // chdir links chdir.o, whose resolver joins relative paths to the cwd.
+  if (chdir("/sub") != 0 && chdir("/") != 0) {
+    puts("FAIL chdir");
+    return 1;
+  }
+  expect_enoent("chdir", chdir(""));
+#endif
+  expect_enoent("mkdir", mkdir("", 0755));
+  expect_enoent("open", open("", O_RDONLY));
+  expect_enoent("open O_CREAT", open("", O_WRONLY | O_CREAT, 0644));
+  expect_enoent("stat", stat("", &st));
+  expect_enoent("lstat", lstat("", &st));
+  expect_enoent("access", access("", F_OK));
+  expect_enoent("unlink", unlink(""));
+  expect_enoent("rmdir", rmdir(""));
+  expect_enoent("rename from", rename("", "x"));
+  expect_enoent("opendir", opendir("") == NULL ? -1 : 0);
+  expect_enoent("openat AT_FDCWD", openat(AT_FDCWD, "", O_RDONLY));
+  expect_enoent("mkdirat AT_FDCWD", mkdirat(AT_FDCWD, "", 0755));
+  expect_enoent("mkfifo", mkfifo("", 0644));
+  puts(failures ? "FAIL empty paths" : "ok empty paths");
+  return failures != 0;
+}
+EOF
+for variant in plain chdir; do
+  variant_flags=()
+  [[ "$variant" == chdir ]] && variant_flags=(-DWITH_CHDIR)
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${variant_flags[@]}" \
+    -Wl,--max-memory=268435456 "$work/empty-path.c" -o "$work/empty-path-$variant.wasm"
+done
+if [[ -n "${WASMTIME:-}" ]]; then
+  empty_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    empty_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir -p "$work/empty-root/sub"
+  for variant in plain chdir; do
+    for mount in / /sub; do
+      if ! "$WASMTIME" run "${empty_wasmtime[@]}" --dir "$work/empty-root$mount::$mount" \
+        "$work/empty-path-$variant.wasm" > "$work/empty-path.out" 2>&1; then
+        echo "FAIL: the $variant empty-path guest failed under Wasmtime with a $mount preopen:" >&2
+        cat "$work/empty-path.out" >&2
+        exit 1
+      fi
+    done
+  done
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

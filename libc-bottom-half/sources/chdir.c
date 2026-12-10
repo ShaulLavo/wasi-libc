@@ -192,6 +192,11 @@ static const char *make_absolute_from(const char *cwd, const char *path) {
 int __wasilibc_find_relpath_alloc(const char *path, const char **abs_prefix,
                                   char **relative_buf, size_t *relative_buf_len,
                                   int can_realloc) {
+  // An empty pathname names no file (POSIX), so it must not become the cwd.
+  if (path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
   char *live_cwd = NULL;
 #ifdef __wasip1__
   // Public __wasilibc_find_relpath(_alloc) always returns a real preopen fd
