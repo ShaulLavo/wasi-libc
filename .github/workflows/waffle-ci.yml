@@ -19,6 +19,8 @@ env:
   WASI_SDK_VERSION: "34.0"
   WASI_SDK_URL: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz"
   WASI_SDK_SHA256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+  WASMTIME_VERSION: "48.0.11"
+  WASMTIME_SHA256: "662d75719d9619feb70f4b365592c195dc9f62adf9707d4c7f10b0feac938192"
 
 jobs:
   sysroot:
@@ -77,6 +79,27 @@ jobs:
           tar -xzf wasi-sdk.tar.gz
           rm -f wasi-sdk.tar.gz
 
+      # The smoke script runs its guest programs only when WASMTIME is set.
+      - name: Restore pinned Wasmtime
+        id: wasmtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasmtime-v${{ env.WASMTIME_VERSION }}-x86_64-linux
+          key: ${{ runner.os }}-wasmtime-${{ env.WASMTIME_VERSION }}-${{ env.WASMTIME_SHA256 }}
+
+      - name: Download pinned Wasmtime
+        if: steps.wasmtime.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive="wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz"
+          gh release download "v${WASMTIME_VERSION}" --repo bytecodealliance/wasmtime --pattern "$archive" --output wasmtime.tar.xz
+          printf '%s  %s\n' "$WASMTIME_SHA256" wasmtime.tar.xz | sha256sum --check --status
+          tar -xJf wasmtime.tar.xz
+          rm -f wasmtime.tar.xz
+
       - name: Verify two-directory deterministic sysroot build
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
@@ -106,8 +129,10 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
+          WASMTIME: ${{ runner.temp }}/wasmtime-v${{ env.WASMTIME_VERSION }}-x86_64-linux/wasmtime
         run: |
           set -euo pipefail
+          "$WASMTIME" --version
           rm -rf "$RUNNER_TEMP/extracted"
           mkdir -p "$RUNNER_TEMP/extracted"
           tar -xzf "$RUNNER_TEMP/sysroot-a.tar.gz" -C "$RUNNER_TEMP/extracted"
