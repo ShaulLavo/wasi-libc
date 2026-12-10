@@ -138,7 +138,7 @@ for imp in imports:
     print(f"IMPORT={imp}")
 for exp in exports:
     print(f"EXPORT={exp}")
-for fname in ("__waffle_abort", "abort", "__waffle_runtime_signal"):
+for fname in ("__waffle_abort", "abort", "__waffle_runtime_signal", "__lock", "__unlock"):
     if fname in func_names:
         print(f"FUNC={fname}:{func_names[fname]}")
 PY
@@ -775,6 +775,67 @@ if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):
   exit 1
 fi
 
+# 6b. <spawn.h> defines a scheduler flag only with the calls that set it. CPython's
+#     parse_posix_spawn_flags (Modules/posixmodule.c) calls posix_spawnattr_setschedpolicy and
+#     posix_spawnattr_setschedparam whenever POSIX_SPAWN_SETSCHEDULER is defined, and reports
+#     the scheduler option as unsupported otherwise. Waffle's posix_spawn has no scheduler, so
+#     the guest must compile, link and take the unsupported branch.
+cat > "$work/spawn-sched.c" <<'EOF'
+#include <errno.h>
+#include <sched.h>
+#include <spawn.h>
+
+static int apply_scheduler(posix_spawnattr_t *attrp, int policy, int priority) {
+#ifdef POSIX_SPAWN_SETSCHEDULER
+  struct sched_param param = {.sched_priority = priority};
+  short flags = 0;
+  int err = posix_spawnattr_getflags(attrp, &flags);
+  if (!err)
+    err = posix_spawnattr_setschedpolicy(attrp, policy);
+  if (!err)
+    err = posix_spawnattr_setschedparam(attrp, &param);
+  if (!err)
+    err = posix_spawnattr_setflags(attrp, flags | POSIX_SPAWN_SETSCHEDULER);
+  return err;
+#else
+  (void)attrp;
+  (void)policy;
+  (void)priority;
+  return ENOTSUP;
+#endif
+}
+
+static int apply_schedparam(posix_spawnattr_t *attrp, int priority) {
+#ifdef POSIX_SPAWN_SETSCHEDPARAM
+  struct sched_param param = {.sched_priority = priority};
+  short flags = 0;
+  int err = posix_spawnattr_getflags(attrp, &flags);
+  if (!err)
+    err = posix_spawnattr_setschedparam(attrp, &param);
+  if (!err)
+    err = posix_spawnattr_setflags(attrp, flags | POSIX_SPAWN_SETSCHEDPARAM);
+  return err;
+#else
+  (void)attrp;
+  (void)priority;
+  return ENOTSUP;
+#endif
+}
+
+int main(void) {
+  posix_spawnattr_t attr;
+  if (posix_spawnattr_init(&attr) != 0)
+    return 1;
+  int sched_err = apply_scheduler(&attr, 0, 0);
+  int param_err = apply_schedparam(&attr, 0);
+  posix_spawnattr_destroy(&attr);
+  return sched_err == ENOTSUP && param_err == ENOTSUP ? 0 : 2;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -D_GNU_SOURCE -Wall -Werror \
+  -Wl,--max-memory=268435456 \
+  "$work/spawn-sched.c" -o "$work/spawn-sched.wasm"
+
 # 7. Timers guest: exact 7 runtime_proc timer import signatures.
 cat > "$work/timers.c" <<'EOF'
 #define _POSIX_C_SOURCE 200809L
@@ -901,6 +962,132 @@ EOF
   fi
   if ! "$objdump" --disassemble-symbols=__sigaction "$work/threads.wasm" | grep 'memory.atomic.wait32' >/dev/null; then
     echo "FAIL: threads guest sigaction() does not take an atomic lock" >&2
+    exit 1
+  fi
+fi
+
+# 10b. Fork handlers. libc.a leaves pthread_atfork out until a fork() runs the handlers, so
+#      this builds musl's source against the sysroot and drives __fork_handler's prepare (-1),
+#      parent (0) and child (1) passes directly. Prepare runs newest first, parent and child
+#      oldest first, and a nonlocal jump out of fork() between or during the passes leaves
+#      the next fork() with the same handlers in the same order. The threads target keeps the
+#      list locked from prepare to completion. With WASMTIME set, the guest runs.
+readonly libc_src="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libc-top-half"
+fork_handler_flags=(-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false)
+if [[ "$target" == *-threads ]]; then
+  fork_handler_flags+=(-pthread)
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 "${fork_handler_flags[@]}" \
+  -I "$libc_src/musl/src/include" -I "$libc_src/musl/src/internal" \
+  -I "$libc_src/musl/arch/wasm32" -I "$libc_src/musl/arch/generic" -I "$libc_src/headers/private" \
+  -c "$libc_src/musl/src/thread/wasi-threads/pthread_atfork.c" -o "$work/pthread_atfork.o"
+cat > "$work/fork-handlers.c" <<'EOF'
+#include <pthread.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+
+void __fork_handler(int who);
+
+enum { FORK_PREPARE = -1, FORK_PARENT = 0, FORK_CHILD = 1 };
+
+static char trace[64];
+static size_t trace_len;
+static jmp_buf escape;
+static int escape_from;
+
+static void record(char pass, int handler) {
+  if (trace_len + 2 >= sizeof trace)
+    return;
+  trace[trace_len++] = pass;
+  trace[trace_len++] = (char)('0' + handler);
+  trace[trace_len] = '\0';
+}
+
+#define HANDLER(n)                                                             \
+  static void prepare##n(void) {                                               \
+    record('P', n);                                                            \
+    if (escape_from == n)                                                      \
+      longjmp(escape, 1);                                                      \
+  }                                                                            \
+  static void parent##n(void) { record('A', n); }                              \
+  static void child##n(void) { record('C', n); }
+HANDLER(1)
+HANDLER(2)
+HANDLER(3)
+
+static int expect(const char *step, const char *want) {
+  int ok = strcmp(trace, want) == 0;
+  printf("%s %s: %s (want %s)\n", ok ? "ok" : "FAIL", step, trace, want);
+  trace_len = 0;
+  trace[0] = '\0';
+  return !ok;
+}
+
+static int fork_cycle(const char *step) {
+  __fork_handler(FORK_PREPARE);
+  __fork_handler(FORK_PARENT);
+  int failed = expect(step, "P3P2P1A1A2A3");
+  __fork_handler(FORK_PREPARE);
+  __fork_handler(FORK_CHILD);
+  return failed | expect(step, "P3P2P1C1C2C3");
+}
+
+int main(void) {
+  if (pthread_atfork(prepare1, parent1, child1) != 0 ||
+      pthread_atfork(prepare2, parent2, child2) != 0 ||
+      pthread_atfork(prepare3, parent3, child3) != 0)
+    return 2;
+  int failed = fork_cycle("fork");
+
+  /* A signal handler jumps out of fork() between prepare and completion. */
+  if (!setjmp(escape)) {
+    __fork_handler(FORK_PREPARE);
+    longjmp(escape, 1);
+  }
+  failed |= expect("escape after prepare", "P3P2P1");
+  failed |= fork_cycle("fork after escape");
+
+  /* The oldest prepare handler jumps out of fork() before the pass ends. */
+  escape_from = 1;
+  if (!setjmp(escape))
+    __fork_handler(FORK_PREPARE);
+  escape_from = 0;
+  failed |= expect("escape during prepare", "P3P2P1");
+  failed |= fork_cycle("fork after escape during prepare");
+  return failed;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${fork_handler_flags[@]}" \
+  -Wl,--max-memory=268435456 \
+  -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
+  "$work/fork-handlers.c" "$work/pthread_atfork.o" -lsetjmp -o "$work/fork-handlers.wasm"
+# __fork_handler's direct calls, as "lock" and "unlock" for __lock and __unlock, in order.
+fork_handler_info=$(inspect_wasm "$work/fork-handlers.wasm")
+lock_idx=$(printf '%s\n' "$fork_handler_info" | sed -n 's/^FUNC=__lock://p')
+unlock_idx=$(printf '%s\n' "$fork_handler_info" | sed -n 's/^FUNC=__unlock://p')
+fork_handler_locks=$("$objdump" --disassemble-symbols=__fork_handler "$work/fork-handlers.wasm" |
+  awk -F'\t' -v lock="${lock_idx:--1}" -v unlock="${unlock_idx:--1}" '
+    $2 == "call" && $3 + 0 == lock { printf "lock " }
+    $2 == "call" && $3 + 0 == unlock { printf "unlock " }
+  ')
+expected_locks=""
+if [[ "$target" == *-threads ]]; then
+  expected_locks="lock unlock "
+fi
+if [[ "$fork_handler_locks" != "$expected_locks" ]]; then
+  echo "FAIL: __fork_handler calls [${fork_handler_locks}], expected [${expected_locks}]" >&2
+  exit 1
+fi
+if [[ -n "${WASMTIME:-}" ]]; then
+  fork_handler_wasmtime=(-W exceptions=y)
+  if [[ "$target" == *-threads ]]; then
+    fork_handler_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  if ! "$WASMTIME" run "${fork_handler_wasmtime[@]}" "$work/fork-handlers.wasm" \
+    > "$work/fork-handlers.out" 2>&1; then
+    echo "FAIL: fork handlers ran out of order:" >&2
+    cat "$work/fork-handlers.out" >&2
     exit 1
   fi
 fi

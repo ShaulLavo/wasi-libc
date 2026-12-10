@@ -655,8 +655,7 @@ static int finish_spawn_status(int32_t child, int32_t st, pid_t *pid) {
 static int validate_spawn_attr(const posix_spawnattr_t *attrp) {
   if (!attrp)
     return 0;
-  const int unsupported = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSCHEDPARAM |
-                          POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSID;
+  const int unsupported = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSID;
   const int supported = POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETSIGDEF |
                         POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_USEVFORK;
   if ((attrp->__flags & unsupported) != 0)
