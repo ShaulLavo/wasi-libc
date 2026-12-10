@@ -14,8 +14,9 @@
 #define __WAFFLE_PRINCIPAL_NAME "user"
 
 // runtime_fs's extended filestat: the Preview 1 record, then the inode's mode,
-// owner, and 512-byte block count when the flags say the filesystem records them.
-// Preview 1 has no FIFO filetype, so the FIFO flag names one.
+// owner, 512-byte block count, and device number when the flags say the host
+// reports them. Preview 1 has no FIFO filetype, so the FIFO flag names one.
+// rdev is a character device's number in musl's dev_t encoding (makedev).
 typedef struct __waffle_filestat_ext {
   __wasi_filestat_t stat;
   uint32_t flags;
@@ -23,11 +24,13 @@ typedef struct __waffle_filestat_ext {
   uint32_t uid;
   uint32_t gid;
   uint64_t blocks;
+  uint64_t rdev;
 } __waffle_filestat_ext_t;
 #define __WAFFLE_FILESTAT_EXT_MODE 1u
 #define __WAFFLE_FILESTAT_EXT_OWNER 2u
 #define __WAFFLE_FILESTAT_EXT_BLOCKS 4u
 #define __WAFFLE_FILESTAT_EXT_FIFO 8u
+#define __WAFFLE_FILESTAT_EXT_RDEV 16u
 #define __WAFFLE_OFLAGS_NOCTTY 16u
 // path_open_mode's oflags bit for an open that asked for write access
 // (O_WRONLY or O_RDWR). Preview 1 rights say what a descriptor may do, not how

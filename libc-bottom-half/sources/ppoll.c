@@ -11,6 +11,15 @@
 #endif
 
 #if defined(__wasip1__)
+// Waffle: Linux's pipe_poll reports a drained pipe with no writer as POLLHUP
+// alone, while a socket or terminal at end of file stays readable. Preview 1
+// names no pipe filetype, so a pipe or FIFO is the unknown filetype.
+static bool is_pipe(int fd) {
+  __wasi_fdstat_t stat;
+  return __wasi_fd_fdstat_get(fd, &stat) == 0 &&
+         stat.fs_filetype == __WASI_FILETYPE_UNKNOWN;
+}
+
 static int ppoll_impl(struct pollfd *fds, size_t nfds,
                       const struct timespec *timeout) {
   // Construct events for poll().
@@ -106,11 +115,13 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       } else {
         // Data can be read or written.
         if (event->type == __WASI_EVENTTYPE_FD_READ) {
-          pollfd->revents |= POLLRDNORM;
-          if (event->fd_readwrite.flags &
-              __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP) {
+          bool hangup = (event->fd_readwrite.flags &
+                         __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP) != 0;
+          if (!hangup || event->fd_readwrite.nbytes != 0 ||
+              !is_pipe(pollfd->fd))
+            pollfd->revents |= POLLRDNORM;
+          if (hangup)
             pollfd->revents |= POLLHUP;
-          }
         } else if (event->type == __WASI_EVENTTYPE_FD_WRITE) {
           pollfd->revents |= POLLWRNORM;
           if (event->fd_readwrite.flags &
