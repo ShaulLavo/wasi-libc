@@ -29,6 +29,11 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_FILESTAT_EXT_BLOCKS 4u
 #define __WAFFLE_FILESTAT_EXT_FIFO 8u
 #define __WAFFLE_OFLAGS_NOCTTY 16u
+// path_open_mode's oflags bit for an open that asked for write access
+// (O_WRONLY or O_RDWR). Preview 1 rights say what a descriptor may do, not how
+// it was opened, so this is how the host learns to refuse a directory, as
+// Linux's may_open does, with EISDIR.
+#define __WAFFLE_OFLAGS_WRITE 32u
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
