@@ -348,14 +348,28 @@ int main(void) { return fork(); }
 EOF
 "$clang" --target="$target" --sysroot="$sysroot" -O2 "${continuation_flags[@]}" \
   "$work/fork-probe.c" "$continuation_object" -o "$work/fork-probe.wasm"
+# Each refusal must fail for its own reason: the stock link on the missing fork symbol, and the
+# dual-profile compile on its own #error rather than another branch's.
 if "$clang" --target="$target" --sysroot="$sysroot" -O2 "${continuation_flags[@]}" \
-  "$work/fork-probe.c" -o "$work/fork-probe-stock.wasm" 2>/dev/null; then
+  "$work/fork-probe.c" -o "$work/fork-probe-stock.wasm" 2> "$work/fork-probe-stock.err"; then
   echo "FAIL: a stock link resolves fork() without waffle-continuation-fork.o" >&2
   exit 1
 fi
+if ! grep -q 'undefined symbol: fork$' "$work/fork-probe-stock.err"; then
+  echo "FAIL: the stock fork() probe failed for another reason:" >&2
+  cat "$work/fork-probe-stock.err" >&2
+  exit 1
+fi
 if printf '#include <unistd.h>\n' | "$clang" --target="$target" --sysroot="$sysroot" \
-  -D_WAFFLE_FORK_PROFILE -D_WAFFLE_CONTINUATION_FORK -fsyntax-only -x c - 2>/dev/null; then
+  -D_WAFFLE_FORK_PROFILE -D_WAFFLE_CONTINUATION_FORK -fsyntax-only -x c - \
+  2> "$work/both-profiles.err"; then
   echo "FAIL: <unistd.h> accepted both fork profiles" >&2
+  exit 1
+fi
+if ! grep -qF 'error: "_WAFFLE_FORK_PROFILE and _WAFFLE_CONTINUATION_FORK select different fork() implementations"' \
+  "$work/both-profiles.err"; then
+  echo "FAIL: <unistd.h> rejected both fork profiles for another reason:" >&2
+  cat "$work/both-profiles.err" >&2
   exit 1
 fi
 
@@ -398,6 +412,150 @@ __fork_unlock __waffle_rp_signal:$rp_signal_critical_exit_dispatch __fork_comple
 if [[ "$fork_calls" != "$expected_fork_calls" ]]; then
   echo "FAIL: fork() calls [${fork_calls}], expected [${expected_fork_calls}]" >&2
   exit 1
+fi
+
+# 3c. fork()'s control flow against stub runtimes. Two stub modules stand in for the runtime and the
+#     pass: runtime_proc scripts fork_reserve, wafflify.suspend and fork_resume results and
+#     logs every call, with runtime_proc.signal logged by its deferral mode, and wafflify
+#     forwards suspend to it so both share one log. The guest's atfork handlers log through
+#     the same stub, so one trace orders handlers and runtime calls:
+#     P prepare, R fork_reserve, E deferral on, S suspend (arena 16-byte aligned, len 64 KiB),
+#     M fork_resume, X deferral off and dispatch, A parent handler, C child handler.
+#     With WASMTIME set, the guest runs each case and checks the trace, return value and errno,
+#     and a suspend that does not report a resume must trap in fork().
+cat > "$work/stub-runtime-proc.c" <<'EOF'
+#include <wasi/waffle_signal_modes.h>
+#define EXPORT(name) __attribute__((__export_name__(name)))
+static int reserve_rc, suspend_rc, resume_rc;
+static int events[32];
+static int event_count;
+static void mark(int event) {
+  if (event_count < 32)
+    events[event_count++] = event;
+}
+EXPORT("stub_configure") void stub_configure(int reserve, int suspend, int resume) {
+  reserve_rc = reserve;
+  suspend_rc = suspend;
+  resume_rc = resume;
+  event_count = 0;
+}
+EXPORT("stub_mark") void stub_mark(int event) { mark(event); }
+EXPORT("stub_event_count") int stub_event_count(void) { return event_count; }
+EXPORT("stub_event") int stub_event(int index) { return events[index]; }
+EXPORT("fork_reserve") int fork_reserve(void) {
+  mark('R');
+  return reserve_rc;
+}
+EXPORT("fork_resume") int fork_resume(void) {
+  mark('M');
+  return resume_rc;
+}
+EXPORT("signal") int signal(int sig, int mode) {
+  if (sig == 0 && mode == RP_SIGNAL_CRITICAL_ENTER)
+    mark('E');
+  else if (sig == 0 && mode == RP_SIGNAL_CRITICAL_EXIT_DISPATCH)
+    mark('X');
+  else
+    mark('?');
+  return 0;
+}
+EXPORT("stub_suspend") int stub_suspend(int arena, int len) {
+  mark(arena % 16 == 0 && len == 65536 ? 'S' : '!');
+  return suspend_rc;
+}
+EOF
+cat > "$work/stub-wafflify.c" <<'EOF'
+__attribute__((__import_module__("runtime_proc"), __import_name__("stub_suspend")))
+int stub_suspend(int arena, int len);
+__attribute__((__export_name__("suspend"))) int suspend(int arena, int len) {
+  return stub_suspend(arena, len);
+}
+EOF
+cat > "$work/fork-flow.c" <<'EOF'
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define STUB(name) __attribute__((__import_module__("runtime_proc"), __import_name__(name)))
+STUB("stub_configure") void stub_configure(int reserve, int suspend, int resume);
+STUB("stub_mark") void stub_mark(int event);
+STUB("stub_event_count") int stub_event_count(void);
+STUB("stub_event") int stub_event(int index);
+
+#define RESUMED 1
+#define CHILD_PID 4242
+
+static void prepare(void) { stub_mark('P'); }
+static void parent(void) { stub_mark('A'); }
+static void child(void) { stub_mark('C'); }
+
+static int check(const char *name, int reserve, int resume, pid_t want_ret, int want_errno,
+                 const char *want_trace) {
+  stub_configure(reserve, RESUMED, resume);
+  errno = 0;
+  pid_t ret = fork();
+  int err = errno;
+  char trace[33];
+  int n = stub_event_count();
+  for (int i = 0; i < n; i++)
+    trace[i] = (char)stub_event(i);
+  trace[n] = '\0';
+  int ok = ret == want_ret && err == want_errno && strcmp(trace, want_trace) == 0;
+  printf("%s %s: returned %d, errno %d, trace %s (want %d, errno %d, trace %s)\n",
+         ok ? "ok" : "FAIL", name, (int)ret, err, trace, (int)want_ret, want_errno, want_trace);
+  return !ok;
+}
+
+int main(int argc, char **argv) {
+  if (pthread_atfork(prepare, parent, child) != 0)
+    return 2;
+  if (argc > 1 && strcmp(argv[1], "suspend-not-resumed") == 0) {
+    stub_configure(0, 0, CHILD_PID);
+    fork();
+    puts("FAIL suspend-not-resumed: fork() returned");
+    return 1;
+  }
+  int failed = 0;
+  failed |= check("reserve refused", -EAGAIN, CHILD_PID, -1, EAGAIN, "PRA");
+  failed |= check("parent", 0, CHILD_PID, CHILD_PID, 0, "PRESMXA");
+  failed |= check("child", 0, 0, 0, 0, "PRESMXC");
+  failed |= check("resume error", 0, -ENOMEM, -1, ENOMEM, "PRESMXA");
+  return failed;
+}
+EOF
+"$clang" --target=wasm32 -O2 -nostdlib -Wall -Werror -I "$repo_root/libc-bottom-half/headers/private" \
+  -Wl,--no-entry "$work/stub-runtime-proc.c" -o "$work/stub-runtime-proc.wasm"
+"$clang" --target=wasm32 -O2 -nostdlib -Wall -Werror -Wl,--no-entry \
+  "$work/stub-wafflify.c" -o "$work/stub-wafflify.wasm"
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${continuation_flags[@]}" \
+  -D_WAFFLE_CONTINUATION_FORK -Wl,--max-memory=268435456 \
+  "$work/fork-flow.c" "$continuation_object" -o "$work/fork-flow.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  fork_flow_wasmtime=(--preload "runtime_proc=$work/stub-runtime-proc.wasm"
+    --preload "wafflify=$work/stub-wafflify.wasm")
+  if [[ "$target" == *-threads ]]; then
+    fork_flow_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  if ! "$WASMTIME" run "${fork_flow_wasmtime[@]}" "$work/fork-flow.wasm" \
+    > "$work/fork-flow.out" 2>&1; then
+    echo "FAIL: fork() control flow against the stub runtime:" >&2
+    cat "$work/fork-flow.out" >&2
+    exit 1
+  fi
+  if "$WASMTIME" run "${fork_flow_wasmtime[@]}" "$work/fork-flow.wasm" suspend-not-resumed \
+    > "$work/fork-trap.out" 2>&1; then
+    echo "FAIL: fork() continued after suspend reported no resume:" >&2
+    cat "$work/fork-trap.out" >&2
+    exit 1
+  fi
+  if ! grep -qF 'wasm `unreachable` instruction executed' "$work/fork-trap.out" ||
+    ! grep -Eq '^ +0: +0x[0-9a-f]+ - .*!fork$' "$work/fork-trap.out"; then
+    echo "FAIL: fork() did not trap when suspend reported no resume:" >&2
+    cat "$work/fork-trap.out" >&2
+    exit 1
+  fi
 fi
 
 # 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket()/sendmsg()/recvmsg()
