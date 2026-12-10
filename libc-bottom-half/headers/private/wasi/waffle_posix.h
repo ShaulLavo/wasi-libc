@@ -15,6 +15,7 @@
 
 // runtime_fs's extended filestat: the Preview 1 record, then the inode's mode,
 // owner, and 512-byte block count when the flags say the filesystem records them.
+// Preview 1 has no FIFO filetype, so the FIFO flag names one.
 typedef struct __waffle_filestat_ext {
   __wasi_filestat_t stat;
   uint32_t flags;
@@ -26,6 +27,7 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_FILESTAT_EXT_MODE 1u
 #define __WAFFLE_FILESTAT_EXT_OWNER 2u
 #define __WAFFLE_FILESTAT_EXT_BLOCKS 4u
+#define __WAFFLE_FILESTAT_EXT_FIFO 8u
 #define __WAFFLE_OFLAGS_NOCTTY 16u
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
