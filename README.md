@@ -10,6 +10,13 @@ bash scripts/build-waffle-sysroot.sh --sysroot /path/to/new-sysroot
 
 Sockets and name resolution are opt-in: link `lib/<target>/waffle-sockets.o` to get the socket calls and musl's resolver (`getaddrinfo`, `getnameinfo`, `gethostbyname*`, `getservbyname*`, `res_*`, `dn_*`), which reads `/etc/hosts`, `/etc/services` and `/etc/resolv.conf` and speaks DNS over UDP and TCP. A link without it gets stubs in `libc.a` for `getaddrinfo`, `getnameinfo`, `gethostbyname*`, `gethostbyaddr*` and `getservby*` that fail with `EAI_SYSTEM`/`ENOSYS` or `NO_RECOVERY`, so programs that only mention them still link. `scripts/smoke-test-sysroot.sh` checks a built sysroot; set `WASMTIME` to also run its resolver guest.
 
+`fork()` is opt-in too, and comes in two profiles that cannot be combined:
+
+- **Fork to exec** (`-D_WAFFLE_FORK_PROFILE`, link `waffle-fork.o`, `waffle-process.o` and `-lsetjmp`, compile with exnref SjLj): `fork()` is a `setjmp` macro over `runtime_proc.fork_{begin,exit,restore}`, and the child may only run until it calls an `exec` function or exits.
+- **Continuation** (`-D_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o`): `fork()` is a real function, so configure probes find it. It runs the `pthread_atfork` prepare handlers, calls `runtime_proc.fork_reserve()`, defers signals, calls the `wafflify.suspend(arena, len)` intrinsic on a zeroed 64 KiB static arena and then `runtime_proc.fork_resume()`, and runs the parent or child handlers after the deferral ends. The program must be transformed by Waffle's `wafflify` pass, which replaces the intrinsic; the runtime refuses a module that still imports `wafflify.*`.
+
+`pthread_atfork` is in `libc.a` for both targets; only the continuation `fork()` runs its handlers.
+
 ---
 
 `wasi-libc` is a libc for WebAssembly programs built on top of WASI system

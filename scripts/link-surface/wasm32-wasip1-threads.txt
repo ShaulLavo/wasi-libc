@@ -83,7 +83,6 @@ ns_skiprr waffle-sockets.o
 posix_madvise -
 posix_spawn waffle-process.o
 posix_spawnp waffle-process.o
-pthread_atfork -
 pthread_attr_getinheritsched -
 pthread_attr_getschedpolicy -
 pthread_attr_getscope -

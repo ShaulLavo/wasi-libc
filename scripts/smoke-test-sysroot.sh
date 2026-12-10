@@ -55,6 +55,7 @@ func_types = []
 imports = []
 exports = []
 func_names = {}
+segments = []
 tag_count = 0
 while off < len(data):
     sec_id = data[off]
@@ -63,6 +64,19 @@ while off < len(data):
     sec_end = off + sec_len
     if sec_id == 0:
         cname = read_str()
+        if cname == "linking":
+            read_u32()  # version
+            while off < sec_end:
+                sub_id = data[off]; off += 1
+                sub_len = read_u32()
+                sub_end = off + sub_len
+                if sub_id == 5:  # WASM_SEGMENT_INFO
+                    for _ in range(read_u32()):
+                        sname = read_str()
+                        align_log2 = read_u32()
+                        read_u32()  # flags
+                        segments.append(f"{sname}:{1 << align_log2}")
+                off = sub_end
         if cname == "name":
             while off < sec_end:
                 sub_id = data[off]; off += 1
@@ -138,10 +152,20 @@ for imp in imports:
     print(f"IMPORT={imp}")
 for exp in exports:
     print(f"EXPORT={exp}")
-for fname in ("__waffle_abort", "abort", "__waffle_runtime_signal", "__lock", "__unlock"):
+for seg in segments:
+    print(f"SEGMENT={seg}")
+for fname in ("__waffle_abort", "abort", "__waffle_runtime_signal", "__lock", "__unlock",
+              "__fork_prepare", "__fork_unlock", "__fork_complete", "__waffle_rp_fork_reserve",
+              "__waffle_rp_fork_resume", "__waffle_rp_signal", "__wafflify_suspend"):
     if fname in func_names:
         print(f"FUNC={fname}:{func_names[fname]}")
 PY
+}
+
+readonly repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly modes_header="$repo_root/libc-bottom-half/headers/private/wasi/waffle_signal_modes.h"
+rp_mode() {
+  sed -n "s/^#define $1 \([0-9][0-9]*\)\$/\1/p" "$modes_header"
 }
 
 # 1. Stock WASI guest: zero runtime_proc/runtime_fs/runtime_net imports, patched preopen scanner.
@@ -223,6 +247,315 @@ fi
 if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   echo "FAIL: fork-profile guest missing Wasm exception tag" >&2
   exit 1
+fi
+
+# 3b. Continuation-profile fork(): waffle-continuation-fork.o defines a real fork() that the
+#     wafflify pass transforms. Checks:
+#     - the object's runtime imports are exactly fork_reserve, fork_resume, the deferral's
+#       signal and the wafflify.suspend intrinsic, and its arena is a 64 KiB, 16-byte-aligned
+#       .bss buffer;
+#     - a guest using <unistd.h> with -D_WAFFLE_CONTINUATION_FORK links with the object, gets
+#       a function (not a macro) and imports none of the Phase 1 fork calls;
+#     - an autoconf-style probe that declares fork() itself links with the object and fails
+#       without it, so a stock build never detects fork();
+#     - the two fork profiles cannot be selected together;
+#     - fork() makes its calls in the order prepare, reserve, (refusal: unlock, parent
+#       handlers), deferral on, suspend, resume, unlock, deferral off and dispatch, handlers.
+continuation_object="$libdir/waffle-continuation-fork.o"
+continuation_object_info=$(inspect_wasm "$continuation_object")
+continuation_runtime_imports=$(printf '%s\n' "$continuation_object_info" |
+  grep -E '^IMPORT=(runtime_proc|wafflify)\.' | LC_ALL=C sort || true)
+expected_continuation_imports="IMPORT=runtime_proc.fork_reserve:()->(i32)
+IMPORT=runtime_proc.fork_resume:()->(i32)
+IMPORT=runtime_proc.signal:(i32,i32)->(i32)
+IMPORT=wafflify.suspend:(i32,i32)->(i32)"
+if [[ "$continuation_runtime_imports" != "$expected_continuation_imports" ]]; then
+  echo "FAIL: waffle-continuation-fork.o runtime imports differ; got:" >&2
+  printf '%s\n' "$continuation_runtime_imports" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$continuation_object_info" | grep -qx 'SEGMENT=.bss.__waffle_fork_arena:16'; then
+  echo "FAIL: waffle-continuation-fork.o has no 16-byte-aligned .bss.__waffle_fork_arena segment" >&2
+  exit 1
+fi
+continuation_symbols=$("$sdk/bin/llvm-nm" --print-size "$continuation_object")
+if ! grep -Eq '^[0-9a-f]+ 00010000 [DdBb] __waffle_fork_arena$' <<<"$continuation_symbols"; then
+  echo "FAIL: __waffle_fork_arena is not 64 KiB:" >&2
+  printf '%s\n' "$continuation_symbols" >&2
+  exit 1
+fi
+
+# Only a test build of the source can change the arena size.
+readonly musl_internal_includes=(-I "$repo_root/libc-top-half/musl/src/include"
+  -I "$repo_root/libc-top-half/musl/src/internal" -I "$repo_root/libc-top-half/musl/arch/wasm32"
+  -I "$repo_root/libc-top-half/musl/arch/generic" -I "$repo_root/libc-top-half/headers/private"
+  -I "$repo_root/libc-bottom-half/headers/private")
+"$clang" --target="$target" --sysroot="$sysroot" -O2 "${musl_internal_includes[@]}" \
+  -D__WAFFLE_TEST_FORK_ARENA_BYTES=4096 \
+  -c "$repo_root/libc-bottom-half/sources/waffle-continuation-fork.c" -o "$work/test-arena.o"
+if ! "$sdk/bin/llvm-nm" --print-size "$work/test-arena.o" |
+  grep -Eq '^[0-9a-f]+ 00001000 [DdBb] __waffle_fork_arena$'; then
+  echo "FAIL: __WAFFLE_TEST_FORK_ARENA_BYTES does not size the test arena" >&2
+  exit 1
+fi
+
+continuation_flags=()
+if [[ "$target" == *-threads ]]; then
+  continuation_flags+=(-pthread)
+fi
+cat > "$work/continuation-fork.c" <<'EOF'
+#include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef fork
+#error "fork must be a function in the continuation profile"
+#endif
+static void prepare(void) {}
+int main(void) {
+  if (pthread_atfork(prepare, 0, 0) != 0) return 2;
+  pid_t pid = fork();
+  if (pid == 0) _exit(0);
+  int st = 0;
+  return pid < 0 || waitpid(pid, &st, 0) != pid;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${continuation_flags[@]}" \
+  -D_WAFFLE_CONTINUATION_FORK -Wl,--max-memory=268435456 \
+  "$work/continuation-fork.c" "$libdir/waffle-command-cwd.o" "$libdir/waffle-process.o" \
+  "$continuation_object" -o "$work/continuation-fork.wasm"
+continuation_info=$(inspect_wasm "$work/continuation-fork.wasm")
+for spec in \
+  "runtime_proc.fork_reserve:()->(i32)" \
+  "runtime_proc.fork_resume:()->(i32)" \
+  "wafflify.suspend:(i32,i32)->(i32)"; do
+  if ! printf '%s\n' "$continuation_info" | grep -qx "IMPORT=$spec"; then
+    echo "FAIL: continuation-profile guest missing $spec import" >&2
+    exit 1
+  fi
+done
+if printf '%s\n' "$continuation_info" | grep -Eq '^IMPORT=runtime_proc\.fork_(begin|exit|restore):'; then
+  echo "FAIL: continuation-profile guest imported a Phase 1 fork call" >&2
+  exit 1
+fi
+if [[ $(printf '%s\n' "$continuation_info" | grep -c '^IMPORT=wafflify\.') != 1 ]]; then
+  echo "FAIL: continuation-profile guest imports more than wafflify.suspend" >&2
+  exit 1
+fi
+
+cat > "$work/fork-probe.c" <<'EOF'
+char fork(void);
+int main(void) { return fork(); }
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 "${continuation_flags[@]}" \
+  "$work/fork-probe.c" "$continuation_object" -o "$work/fork-probe.wasm"
+# Each refusal must fail for its own reason: the stock link on the missing fork symbol, and the
+# dual-profile compile on its own #error rather than another branch's.
+if "$clang" --target="$target" --sysroot="$sysroot" -O2 "${continuation_flags[@]}" \
+  "$work/fork-probe.c" -o "$work/fork-probe-stock.wasm" 2> "$work/fork-probe-stock.err"; then
+  echo "FAIL: a stock link resolves fork() without waffle-continuation-fork.o" >&2
+  exit 1
+fi
+if ! grep -q 'undefined symbol: fork$' "$work/fork-probe-stock.err"; then
+  echo "FAIL: the stock fork() probe failed for another reason:" >&2
+  cat "$work/fork-probe-stock.err" >&2
+  exit 1
+fi
+if printf '#include <unistd.h>\n' | "$clang" --target="$target" --sysroot="$sysroot" \
+  -D_WAFFLE_FORK_PROFILE -D_WAFFLE_CONTINUATION_FORK -fsyntax-only -x c - \
+  2> "$work/both-profiles.err"; then
+  echo "FAIL: <unistd.h> accepted both fork profiles" >&2
+  exit 1
+fi
+if ! grep -qF 'error: "_WAFFLE_FORK_PROFILE and _WAFFLE_CONTINUATION_FORK select different fork() implementations"' \
+  "$work/both-profiles.err"; then
+  echo "FAIL: <unistd.h> rejected both fork profiles for another reason:" >&2
+  cat "$work/both-profiles.err" >&2
+  exit 1
+fi
+
+continuation_func() {
+  printf '%s\n' "$continuation_info" | sed -n "s/^FUNC=$1://p"
+}
+readonly rp_signal_critical_enter=$(rp_mode RP_SIGNAL_CRITICAL_ENTER)
+readonly rp_signal_critical_exit_dispatch=$(rp_mode RP_SIGNAL_CRITICAL_EXIT_DISPATCH)
+if [[ -z "$rp_signal_critical_enter" || -z "$rp_signal_critical_exit_dispatch" ]]; then
+  echo "FAIL: cannot read the RP_SIGNAL_CRITICAL_* modes from $modes_header" >&2
+  exit 1
+fi
+fork_call_names=()
+for name in __fork_prepare __fork_unlock __fork_complete __waffle_rp_fork_reserve \
+  __waffle_rp_fork_resume __waffle_rp_signal __wafflify_suspend; do
+  idx=$(continuation_func "$name")
+  if [[ -z "$idx" ]]; then
+    echo "FAIL: continuation-profile guest has no function named $name" >&2
+    exit 1
+  fi
+  fork_call_names+=("$idx=$name")
+done
+# Each call fork() makes, named, in code order. runtime_proc.signal is shown with its mode.
+fork_calls=$("$objdump" --disassemble-symbols=fork "$work/continuation-fork.wasm" |
+  awk -F'\t' -v names="${fork_call_names[*]}" '
+    BEGIN {
+      n = split(names, pairs, " ")
+      for (i = 1; i <= n; i++) { split(pairs[i], kv, "="); name[kv[1]] = kv[2] }
+    }
+    $2 == "i32.const" { last = $3; next }
+    $2 == "call" && ($3 + 0) in name {
+      callee = name[$3 + 0]
+      if (callee == "__waffle_rp_signal") callee = callee ":" last
+      printf "%s ", callee
+    }
+  ')
+expected_fork_calls="__fork_prepare __waffle_rp_fork_reserve __fork_unlock __fork_complete \
+__waffle_rp_signal:$rp_signal_critical_enter __wafflify_suspend __waffle_rp_fork_resume \
+__fork_unlock __waffle_rp_signal:$rp_signal_critical_exit_dispatch __fork_complete "
+if [[ "$fork_calls" != "$expected_fork_calls" ]]; then
+  echo "FAIL: fork() calls [${fork_calls}], expected [${expected_fork_calls}]" >&2
+  exit 1
+fi
+
+# 3c. fork()'s control flow against stub runtimes. Two stub modules stand in for the runtime and the
+#     pass: runtime_proc scripts fork_reserve, wafflify.suspend and fork_resume results and
+#     logs every call, with runtime_proc.signal logged by its deferral mode, and wafflify
+#     forwards suspend to it so both share one log. The guest's atfork handlers log through
+#     the same stub, so one trace orders handlers and runtime calls:
+#     P prepare, R fork_reserve, E deferral on, S suspend (arena 16-byte aligned, len 64 KiB),
+#     M fork_resume, X deferral off and dispatch, A parent handler, C child handler.
+#     With WASMTIME set, the guest runs each case and checks the trace, return value and errno,
+#     and a suspend that does not report a resume must trap in fork().
+cat > "$work/stub-runtime-proc.c" <<'EOF'
+#include <wasi/waffle_signal_modes.h>
+#define EXPORT(name) __attribute__((__export_name__(name)))
+static int reserve_rc, suspend_rc, resume_rc;
+static int events[32];
+static int event_count;
+static void mark(int event) {
+  if (event_count < 32)
+    events[event_count++] = event;
+}
+EXPORT("stub_configure") void stub_configure(int reserve, int suspend, int resume) {
+  reserve_rc = reserve;
+  suspend_rc = suspend;
+  resume_rc = resume;
+  event_count = 0;
+}
+EXPORT("stub_mark") void stub_mark(int event) { mark(event); }
+EXPORT("stub_event_count") int stub_event_count(void) { return event_count; }
+EXPORT("stub_event") int stub_event(int index) { return events[index]; }
+EXPORT("fork_reserve") int fork_reserve(void) {
+  mark('R');
+  return reserve_rc;
+}
+EXPORT("fork_resume") int fork_resume(void) {
+  mark('M');
+  return resume_rc;
+}
+EXPORT("signal") int signal(int sig, int mode) {
+  if (sig == 0 && mode == RP_SIGNAL_CRITICAL_ENTER)
+    mark('E');
+  else if (sig == 0 && mode == RP_SIGNAL_CRITICAL_EXIT_DISPATCH)
+    mark('X');
+  else
+    mark('?');
+  return 0;
+}
+EXPORT("stub_suspend") int stub_suspend(int arena, int len) {
+  mark(arena % 16 == 0 && len == 65536 ? 'S' : '!');
+  return suspend_rc;
+}
+EOF
+cat > "$work/stub-wafflify.c" <<'EOF'
+__attribute__((__import_module__("runtime_proc"), __import_name__("stub_suspend")))
+int stub_suspend(int arena, int len);
+__attribute__((__export_name__("suspend"))) int suspend(int arena, int len) {
+  return stub_suspend(arena, len);
+}
+EOF
+cat > "$work/fork-flow.c" <<'EOF'
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define STUB(name) __attribute__((__import_module__("runtime_proc"), __import_name__(name)))
+STUB("stub_configure") void stub_configure(int reserve, int suspend, int resume);
+STUB("stub_mark") void stub_mark(int event);
+STUB("stub_event_count") int stub_event_count(void);
+STUB("stub_event") int stub_event(int index);
+
+#define RESUMED 1
+#define CHILD_PID 4242
+
+static void prepare(void) { stub_mark('P'); }
+static void parent(void) { stub_mark('A'); }
+static void child(void) { stub_mark('C'); }
+
+static int check(const char *name, int reserve, int resume, pid_t want_ret, int want_errno,
+                 const char *want_trace) {
+  stub_configure(reserve, RESUMED, resume);
+  errno = 0;
+  pid_t ret = fork();
+  int err = errno;
+  char trace[33];
+  int n = stub_event_count();
+  for (int i = 0; i < n; i++)
+    trace[i] = (char)stub_event(i);
+  trace[n] = '\0';
+  int ok = ret == want_ret && err == want_errno && strcmp(trace, want_trace) == 0;
+  printf("%s %s: returned %d, errno %d, trace %s (want %d, errno %d, trace %s)\n",
+         ok ? "ok" : "FAIL", name, (int)ret, err, trace, (int)want_ret, want_errno, want_trace);
+  return !ok;
+}
+
+int main(int argc, char **argv) {
+  if (pthread_atfork(prepare, parent, child) != 0)
+    return 2;
+  if (argc > 1 && strcmp(argv[1], "suspend-not-resumed") == 0) {
+    stub_configure(0, 0, CHILD_PID);
+    fork();
+    puts("FAIL suspend-not-resumed: fork() returned");
+    return 1;
+  }
+  int failed = 0;
+  failed |= check("reserve refused", -EAGAIN, CHILD_PID, -1, EAGAIN, "PRA");
+  failed |= check("parent", 0, CHILD_PID, CHILD_PID, 0, "PRESMXA");
+  failed |= check("child", 0, 0, 0, 0, "PRESMXC");
+  failed |= check("resume error", 0, -ENOMEM, -1, ENOMEM, "PRESMXA");
+  return failed;
+}
+EOF
+"$clang" --target=wasm32 -O2 -nostdlib -Wall -Werror -I "$repo_root/libc-bottom-half/headers/private" \
+  -Wl,--no-entry "$work/stub-runtime-proc.c" -o "$work/stub-runtime-proc.wasm"
+"$clang" --target=wasm32 -O2 -nostdlib -Wall -Werror -Wl,--no-entry \
+  "$work/stub-wafflify.c" -o "$work/stub-wafflify.wasm"
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${continuation_flags[@]}" \
+  -D_WAFFLE_CONTINUATION_FORK -Wl,--max-memory=268435456 \
+  "$work/fork-flow.c" "$continuation_object" -o "$work/fork-flow.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  fork_flow_wasmtime=(--preload "runtime_proc=$work/stub-runtime-proc.wasm"
+    --preload "wafflify=$work/stub-wafflify.wasm")
+  if [[ "$target" == *-threads ]]; then
+    fork_flow_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  if ! "$WASMTIME" run "${fork_flow_wasmtime[@]}" "$work/fork-flow.wasm" \
+    > "$work/fork-flow.out" 2>&1; then
+    echo "FAIL: fork() control flow against the stub runtime:" >&2
+    cat "$work/fork-flow.out" >&2
+    exit 1
+  fi
+  if "$WASMTIME" run "${fork_flow_wasmtime[@]}" "$work/fork-flow.wasm" suspend-not-resumed \
+    > "$work/fork-trap.out" 2>&1; then
+    echo "FAIL: fork() continued after suspend reported no resume:" >&2
+    cat "$work/fork-trap.out" >&2
+    exit 1
+  fi
+  if ! grep -qF 'wasm `unreachable` instruction executed' "$work/fork-trap.out" ||
+    ! grep -Eq '^ +0: +0x[0-9a-f]+ - .*!fork$' "$work/fork-trap.out"; then
+    echo "FAIL: fork() did not trap when suspend reported no resume:" >&2
+    cat "$work/fork-trap.out" >&2
+    exit 1
+  fi
 fi
 
 # 4. Sockets guest: --gc-sections drops unused runtime_net imports; used socket()/sendmsg()/recvmsg()
@@ -606,10 +939,6 @@ fi
 # __waffle_abort must call signal(SIGABRT, RAISE) and then signal(SIGABRT, ABORT):
 # the RAISE runs an installed handler before ABORT ends the process. List every
 # (signal, mode) pair it passes straight to the runtime_proc.signal import.
-modes_header="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libc-bottom-half/headers/private/wasi/waffle_signal_modes.h"
-rp_mode() {
-  sed -n "s/^#define $1 \([0-9][0-9]*\)\$/\1/p" "$modes_header"
-}
 readonly sigabrt=6
 readonly rp_signal_raise=$(rp_mode RP_SIGNAL_RAISE)
 readonly rp_signal_abort=$(rp_mode RP_SIGNAL_ABORT)
@@ -966,30 +1295,30 @@ EOF
   fi
 fi
 
-# 10b. Fork handlers. libc.a leaves pthread_atfork out until a fork() runs the handlers, so
-#      this builds musl's source against the sysroot and drives __fork_handler's prepare (-1),
-#      parent (0) and child (1) passes directly. Prepare runs newest first, parent and child
-#      oldest first, and a nonlocal jump out of fork() between or during the passes leaves
-#      the next fork() with the same handlers in the same order. The threads target keeps the
-#      list locked from prepare to completion. With WASMTIME set, the guest runs.
-readonly libc_src="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/libc-top-half"
+# 10b. Fork handlers. pthread_atfork is in libc.a, and waffle-continuation-fork.o's fork() runs
+#      its three passes. This guest drives them directly: __fork_prepare runs prepare handlers
+#      newest first, __fork_unlock releases the registry, and __fork_complete runs parent or
+#      child handlers oldest first, up to the newest entry prepare covered. A nonlocal jump out
+#      of fork() between or during the passes leaves the next fork() with the same handlers in
+#      the same order, and a registration made after prepare is not run by that fork(). The
+#      threads target takes the registry lock in prepare and releases it in __fork_unlock;
+#      wasm32-wasip1 has no lock. With WASMTIME set, the guest runs.
 fork_handler_flags=(-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false)
 if [[ "$target" == *-threads ]]; then
   fork_handler_flags+=(-pthread)
 fi
-"$clang" --target="$target" --sysroot="$sysroot" -O2 "${fork_handler_flags[@]}" \
-  -I "$libc_src/musl/src/include" -I "$libc_src/musl/src/internal" \
-  -I "$libc_src/musl/arch/wasm32" -I "$libc_src/musl/arch/generic" -I "$libc_src/headers/private" \
-  -c "$libc_src/musl/src/thread/wasi-threads/pthread_atfork.c" -o "$work/pthread_atfork.o"
 cat > "$work/fork-handlers.c" <<'EOF'
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 
-void __fork_handler(int who);
+struct __atfork_funcs;
+const struct __atfork_funcs *__fork_prepare(void);
+void __fork_unlock(void);
+void __fork_complete(const struct __atfork_funcs *newest, int child);
 
-enum { FORK_PREPARE = -1, FORK_PARENT = 0, FORK_CHILD = 1 };
+enum { FORK_PARENT = 0, FORK_CHILD = 1 };
 
 static char trace[64];
 static size_t trace_len;
@@ -1015,6 +1344,7 @@ static void record(char pass, int handler) {
 HANDLER(1)
 HANDLER(2)
 HANDLER(3)
+HANDLER(4)
 
 static int expect(const char *step, const char *want) {
   int ok = strcmp(trace, want) == 0;
@@ -1024,59 +1354,76 @@ static int expect(const char *step, const char *want) {
   return !ok;
 }
 
-static int fork_cycle(const char *step) {
-  __fork_handler(FORK_PREPARE);
-  __fork_handler(FORK_PARENT);
-  int failed = expect(step, "P3P2P1A1A2A3");
-  __fork_handler(FORK_PREPARE);
-  __fork_handler(FORK_CHILD);
-  return failed | expect(step, "P3P2P1C1C2C3");
+static void fork_passes(int who) {
+  const struct __atfork_funcs *newest = __fork_prepare();
+  __fork_unlock();
+  __fork_complete(newest, who);
+}
+
+static int fork_cycle(const char *step, const char *parent, const char *child) {
+  fork_passes(FORK_PARENT);
+  int failed = expect(step, parent);
+  fork_passes(FORK_CHILD);
+  return failed | expect(step, child);
 }
 
 int main(void) {
+  int failed = fork_cycle("fork with no handlers", "", "");
   if (pthread_atfork(prepare1, parent1, child1) != 0 ||
       pthread_atfork(prepare2, parent2, child2) != 0 ||
       pthread_atfork(prepare3, parent3, child3) != 0)
     return 2;
-  int failed = fork_cycle("fork");
+  failed |= fork_cycle("fork", "P3P2P1A1A2A3", "P3P2P1C1C2C3");
 
   /* A signal handler jumps out of fork() between prepare and completion. */
   if (!setjmp(escape)) {
-    __fork_handler(FORK_PREPARE);
+    (void)__fork_prepare();
     longjmp(escape, 1);
   }
   failed |= expect("escape after prepare", "P3P2P1");
-  failed |= fork_cycle("fork after escape");
+  failed |= fork_cycle("fork after escape", "P3P2P1A1A2A3", "P3P2P1C1C2C3");
 
   /* The oldest prepare handler jumps out of fork() before the pass ends. */
   escape_from = 1;
   if (!setjmp(escape))
-    __fork_handler(FORK_PREPARE);
+    (void)__fork_prepare();
   escape_from = 0;
   failed |= expect("escape during prepare", "P3P2P1");
-  failed |= fork_cycle("fork after escape during prepare");
+  failed |= fork_cycle("fork after escape during prepare", "P3P2P1A1A2A3", "P3P2P1C1C2C3");
+
+  /* A registration after the prepare pass waits for the next fork(). */
+  const struct __atfork_funcs *newest = __fork_prepare();
+  __fork_unlock();
+  if (pthread_atfork(prepare4, parent4, child4) != 0)
+    return 2;
+  __fork_complete(newest, FORK_PARENT);
+  failed |= expect("registration during fork", "P3P2P1A1A2A3");
+  failed |= fork_cycle("fork after registration", "P4P3P2P1A1A2A3A4", "P4P3P2P1C1C2C3C4");
   return failed;
 }
 EOF
 "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror "${fork_handler_flags[@]}" \
   -Wl,--max-memory=268435456 \
   -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
-  "$work/fork-handlers.c" "$work/pthread_atfork.o" -lsetjmp -o "$work/fork-handlers.wasm"
-# __fork_handler's direct calls, as "lock" and "unlock" for __lock and __unlock, in order.
+  "$work/fork-handlers.c" -lsetjmp -o "$work/fork-handlers.wasm"
+# Each pass's direct calls, as "lock" and "unlock" for __lock and __unlock, in order.
 fork_handler_info=$(inspect_wasm "$work/fork-handlers.wasm")
 lock_idx=$(printf '%s\n' "$fork_handler_info" | sed -n 's/^FUNC=__lock://p')
 unlock_idx=$(printf '%s\n' "$fork_handler_info" | sed -n 's/^FUNC=__unlock://p')
-fork_handler_locks=$("$objdump" --disassemble-symbols=__fork_handler "$work/fork-handlers.wasm" |
-  awk -F'\t' -v lock="${lock_idx:--1}" -v unlock="${unlock_idx:--1}" '
-    $2 == "call" && $3 + 0 == lock { printf "lock " }
-    $2 == "call" && $3 + 0 == unlock { printf "unlock " }
-  ')
-expected_locks=""
+fork_pass_locks() {
+  "$objdump" --disassemble-symbols="$1" "$work/fork-handlers.wasm" |
+    awk -F'\t' -v lock="${lock_idx:--1}" -v unlock="${unlock_idx:--1}" '
+      $2 == "call" && $3 + 0 == lock { printf "lock " }
+      $2 == "call" && $3 + 0 == unlock { printf "unlock " }
+    '
+}
+fork_handler_locks="$(fork_pass_locks __fork_prepare)/$(fork_pass_locks __fork_unlock)/$(fork_pass_locks __fork_complete)"
+expected_locks="//"
 if [[ "$target" == *-threads ]]; then
-  expected_locks="lock unlock "
+  expected_locks="lock /unlock /"
 fi
 if [[ "$fork_handler_locks" != "$expected_locks" ]]; then
-  echo "FAIL: __fork_handler calls [${fork_handler_locks}], expected [${expected_locks}]" >&2
+  echo "FAIL: prepare/unlock/complete call [${fork_handler_locks}], expected [${expected_locks}]" >&2
   exit 1
 fi
 if [[ -n "${WASMTIME:-}" ]]; then

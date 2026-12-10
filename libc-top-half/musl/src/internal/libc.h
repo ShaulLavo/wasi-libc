@@ -58,7 +58,10 @@ hidden void __libc_start_init(void);
 hidden void __funcs_on_exit(void);
 hidden void __funcs_on_quick_exit(void);
 hidden void __libc_exit_fini(void);
-hidden void __fork_handler(int);
+struct __atfork_funcs;
+hidden const struct __atfork_funcs *__fork_prepare(void);
+hidden void __fork_unlock(void);
+hidden void __fork_complete(const struct __atfork_funcs *, int);
 
 extern hidden size_t __hwcap;
 extern hidden size_t __sysinfo;
