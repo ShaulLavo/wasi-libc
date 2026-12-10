@@ -211,8 +211,9 @@ if ! printf '%s\n' "$cwd_info" | grep -qx 'IMPORT=runtime_proc.cwd:(i32,i32)->(i
 fi
 
 # 2b. FIFOs. mkfifo, mkfifoat, mknod and mknodat's FIFO case call the profile's one FIFO hook over
-#     runtime_fs.path_mkfifo; mknod of any other type fails before it (EPERM for a known type,
-#     EINVAL for bits naming none). A stock link imports nothing and fails with ENOSYS. The hook
+#     runtime_fs.path_mkfifo. mknod of type 0 or S_IFREG creates an empty regular file through
+#     openat, as on Linux; any other type fails before the hook (EPERM for a known type, EINVAL for
+#     bits naming none). A stock link imports nothing and its FIFO calls fail with ENOSYS. The hook
 #     guest links its own recording hook instead of waffle-command-cwd.o, so with WASMTIME set it
 #     checks the dirfd, relative path and mode libc hands the host, and the errno it returns, for
 #     absolute paths, a dirfd, and relative paths after chdir. The kernel-cwd guest also answers
@@ -229,18 +230,40 @@ static void expect_errno(const char *what, int ret, int want) {
     fifo_failures++;
   }
 }
-static void check_other_types(int dirfd) {
-  static const mode_t eperm[] = {0, S_IFREG, S_IFDIR, S_IFCHR, S_IFBLK, S_IFSOCK};
+#include <string.h>
+#include <unistd.h>
+static void expect_regular(const char *what, int ret, int dirfd, const char *name) {
+  struct stat st;
+  if (ret != 0 || fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
+      st.st_size != 0) {
+    printf("FAIL %s: ret %d errno %d, want an empty regular file\n", what, ret, errno);
+    fifo_failures++;
+  }
+}
+// `dir` is the absolute spelling of `dirfd`, ending in '/'.
+static void check_other_types(int dirfd, const char *dir) {
+  static const mode_t eperm[] = {S_IFDIR, S_IFCHR, S_IFBLK, S_IFSOCK};
+  char path[64];
+  snprintf(path, sizeof path, "%sn", dir);
   for (unsigned i = 0; i < sizeof eperm / sizeof eperm[0]; i++) {
     errno = 0;
-    expect_errno("mknod EPERM", mknod("/fifo/n", eperm[i] | 0644, 0), EPERM);
+    expect_errno("mknod EPERM", mknod(path, eperm[i] | 0644, 0), EPERM);
     errno = 0;
     expect_errno("mknodat EPERM", mknodat(dirfd, "n", eperm[i] | 0644, 0), EPERM);
   }
   errno = 0;
-  expect_errno("mknod S_IFLNK", mknod("/fifo/n", S_IFLNK | 0644, 0), EINVAL);
+  expect_errno("mknod S_IFLNK", mknod(path, S_IFLNK | 0644, 0), EINVAL);
   errno = 0;
   expect_errno("mknodat S_IFMT", mknodat(dirfd, "n", S_IFMT | 0644, 0), EINVAL);
+  snprintf(path, sizeof path, "%sreg-a", dir);
+  expect_regular("mknod S_IFREG", mknod(path, S_IFREG | 0644, 7), dirfd, "reg-a");
+  errno = 0;
+  expect_errno("mknod S_IFREG existing", mknod(path, S_IFREG | 0644, 0), EEXIST);
+  expect_regular("mknodat type 0", mknodat(dirfd, "reg-b", 0600, 0), dirfd, "reg-b");
+  errno = 0;
+  expect_errno("mknodat type 0 existing", mknodat(dirfd, "reg-b", 0600, 0), EEXIST);
+  unlinkat(dirfd, "reg-a", 0);
+  unlinkat(dirfd, "reg-b", 0);
 }
 EOF
 cat > "$work/fifo-stock.c" <<'EOF'
@@ -251,7 +274,7 @@ int main(void) {
     puts("FAIL open /fifo");
     return 1;
   }
-  check_other_types(dirfd);
+  check_other_types(dirfd, "/fifo/");
   errno = 0;
   expect_errno("stock mkfifo", mkfifo("/fifo/a", 0644), ENOSYS);
   errno = 0;
@@ -297,7 +320,7 @@ int main(void) {
     return 1;
   }
   int preopen = 3;
-  check_other_types(dirfd);
+  check_other_types(dirfd, "/fifo/");
   if (calls != 0) {
     puts("FAIL mknod of a non-FIFO type reached the hook");
     return 1;
@@ -375,7 +398,7 @@ int main(void) {
     puts("FAIL open /");
     return 1;
   }
-  check_other_types(dirfd);
+  check_other_types(dirfd, "/");
   if (calls != 0) {
     puts("FAIL mknod of a non-FIFO type reached the hook");
     return 1;
