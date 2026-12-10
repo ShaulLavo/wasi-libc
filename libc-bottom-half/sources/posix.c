@@ -239,6 +239,19 @@ int mkdir(const char *path, mode_t mode) {
   return __waffle_nocwd_mkdirat_mode(dirfd, relative_path, mode);
 }
 
+int mkfifo(const char *path, mode_t mode) {
+  char *relative_path;
+  int dirfd = find_relpath(path, &relative_path);
+
+  // If we can't find a preopen for it, fail as if we can't find the path.
+  if (dirfd == -1) {
+    errno = ENOENT;
+    return -1;
+  }
+
+  return __waffle_nocwd_mkfifoat(dirfd, relative_path, mode);
+}
+
 DIR *opendir(const char *dirname) {
   char *relative_path;
   int dirfd = find_relpath(dirname, &relative_path);

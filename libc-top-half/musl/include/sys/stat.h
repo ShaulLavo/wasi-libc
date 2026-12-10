@@ -90,19 +90,15 @@ int fchmod(int, mode_t);
 int fchmodat(int, const char *, mode_t, int);
 mode_t umask(mode_t);
 int mkdir(const char *, mode_t);
-#ifdef __wasilibc_unmodified_upstream /* WASI has no fifo */
+/* Waffle's profile provides mkfifo, mkfifoat, mknod and mknodat (FIFOs only)
+   over runtime_fs.path_mkfifo; a plain link fails with ENOSYS. */
 int mkfifo(const char *, mode_t);
-#endif
 int mkdirat(int, const char *, mode_t);
-#ifdef __wasilibc_unmodified_upstream /* WASI has no fifo */
 int mkfifoat(int, const char *, mode_t);
-#endif
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no mknod */
 #if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 int mknod(const char *, mode_t, dev_t);
 int mknodat(int, const char *, mode_t, dev_t);
-#endif
 #endif
 
 int futimens(int, const struct timespec [2]);

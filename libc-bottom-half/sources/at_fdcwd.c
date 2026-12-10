@@ -7,6 +7,7 @@
 // function, which then calls the appropriate WASI function.
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -61,6 +62,46 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
   }
 
   return __waffle_nocwd_mkdirat_mode(dirfd, pathname, mode);
+}
+
+int mkfifoat(int dirfd, const char *pathname, mode_t mode) {
+  if (dirfd == AT_FDCWD || pathname[0] == '/') {
+    return mkfifo(pathname, mode);
+  }
+
+  return __waffle_nocwd_mkfifoat(dirfd, pathname, mode);
+}
+
+// Waffle's host creates FIFOs only. Any other type fails as it does for an
+// unprivileged POSIX caller: EPERM for a known type, EINVAL for bits naming none.
+static int mknod_type_error(mode_t mode) {
+  switch (mode & S_IFMT) {
+  case S_IFIFO:
+    return 0;
+  case 0:
+  case S_IFREG:
+  case S_IFDIR:
+  case S_IFCHR:
+  case S_IFBLK:
+  case S_IFSOCK:
+    return EPERM;
+  default:
+    return EINVAL;
+  }
+}
+
+int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
+  (void)dev;
+  int error = mknod_type_error(mode);
+  if (error != 0) {
+    errno = error;
+    return -1;
+  }
+  return mkfifoat(dirfd, pathname, mode);
+}
+
+int mknod(const char *pathname, mode_t mode, dev_t dev) {
+  return mknodat(AT_FDCWD, pathname, mode, dev);
 }
 
 int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
