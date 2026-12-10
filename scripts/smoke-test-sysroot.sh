@@ -186,6 +186,158 @@ if ! printf '%s\n' "$cwd_info" | grep -qx 'IMPORT=runtime_proc.cwd:(i32,i32)->(i
   exit 1
 fi
 
+# 2b. FIFOs. mkfifo, mkfifoat, mknod and mknodat's FIFO case call the profile's one FIFO hook over
+#     runtime_fs.path_mkfifo; mknod of any other type fails before it (EPERM for a known type,
+#     EINVAL for bits naming none). A stock link imports nothing and fails with ENOSYS. The hook
+#     guest links its own recording hook instead of waffle-command-cwd.o, so with WASMTIME set it
+#     checks the dirfd, relative path and mode libc hands the host, and the errno it returns.
+cat > "$work/fifo-types.h" <<'EOF'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+static int fifo_failures;
+static void expect_errno(const char *what, int ret, int want) {
+  if (ret != -1 || errno != want) {
+    printf("FAIL %s: ret %d errno %d, want -1 errno %d\n", what, ret, errno, want);
+    fifo_failures++;
+  }
+}
+static void check_other_types(int dirfd) {
+  static const mode_t eperm[] = {0, S_IFREG, S_IFDIR, S_IFCHR, S_IFBLK, S_IFSOCK};
+  for (unsigned i = 0; i < sizeof eperm / sizeof eperm[0]; i++) {
+    errno = 0;
+    expect_errno("mknod EPERM", mknod("/fifo/n", eperm[i] | 0644, 0), EPERM);
+    errno = 0;
+    expect_errno("mknodat EPERM", mknodat(dirfd, "n", eperm[i] | 0644, 0), EPERM);
+  }
+  errno = 0;
+  expect_errno("mknod S_IFLNK", mknod("/fifo/n", S_IFLNK | 0644, 0), EINVAL);
+  errno = 0;
+  expect_errno("mknodat S_IFMT", mknodat(dirfd, "n", S_IFMT | 0644, 0), EINVAL);
+}
+EOF
+cat > "$work/fifo-stock.c" <<'EOF'
+#include "fifo-types.h"
+int main(void) {
+  int dirfd = open("/fifo", O_RDONLY | O_DIRECTORY);
+  if (dirfd < 0) {
+    puts("FAIL open /fifo");
+    return 1;
+  }
+  check_other_types(dirfd);
+  errno = 0;
+  expect_errno("stock mkfifo", mkfifo("/fifo/a", 0644), ENOSYS);
+  errno = 0;
+  expect_errno("stock mkfifoat", mkfifoat(dirfd, "b", 0644), ENOSYS);
+  errno = 0;
+  expect_errno("stock mknod", mknod("/fifo/c", S_IFIFO | 0644, 0), ENOSYS);
+  errno = 0;
+  expect_errno("stock mknodat", mknodat(dirfd, "d", S_IFIFO | 0644, 0), ENOSYS);
+  puts(fifo_failures ? "FAIL stock fifo" : "ok stock fifo");
+  return fifo_failures != 0;
+}
+EOF
+cat > "$work/fifo-hook.c" <<'EOF'
+#include <string.h>
+#include <wasi/api.h>
+#include "fifo-types.h"
+static int calls;
+static __wasi_fd_t seen_fd;
+static char seen_path[32];
+static uint32_t seen_mode;
+static __wasi_errno_t next_error;
+__wasi_errno_t __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode) {
+  calls++;
+  seen_fd = fd;
+  strncpy(seen_path, path, sizeof seen_path - 1);
+  seen_mode = mode;
+  return next_error;
+}
+static void expect_call(const char *what, int ret, int fd, const char *path, uint32_t mode) {
+  if (ret != 0 || calls != 1 || (int)seen_fd != fd || strcmp(seen_path, path) != 0 ||
+      seen_mode != mode) {
+    printf("FAIL %s: ret %d calls %d fd %u path %s mode %o\n", what, ret, calls,
+           (unsigned)seen_fd, seen_path, (unsigned)seen_mode);
+    fifo_failures++;
+  }
+  calls = 0;
+}
+int main(void) {
+  int dirfd = open("/fifo", O_RDONLY | O_DIRECTORY);
+  if (dirfd < 0) {
+    puts("FAIL open /fifo");
+    return 1;
+  }
+  int preopen = 3;
+  check_other_types(dirfd);
+  if (calls != 0) {
+    puts("FAIL mknod of a non-FIFO type reached the hook");
+    return 1;
+  }
+  expect_call("mkfifo", mkfifo("/fifo/a", 017644), preopen, "a", 07644);
+  expect_call("mkfifoat abs", mkfifoat(dirfd, "/fifo/b", 0600), preopen, "b", 0600);
+  expect_call("mkfifoat", mkfifoat(dirfd, "c", 0640), dirfd, "c", 0640);
+  expect_call("mknod", mknod("/fifo/d", S_IFIFO | 0644, 77), preopen, "d", 0644);
+  expect_call("mknodat", mknodat(dirfd, "e", S_IFIFO | 0604, 77), dirfd, "e", 0604);
+  next_error = __WASI_ERRNO_EXIST;
+  errno = 0;
+  expect_errno("mkfifo EEXIST", mkfifo("/fifo/a", 0644), EEXIST);
+  errno = 0;
+  expect_errno("mknodat EEXIST", mknodat(dirfd, "e", S_IFIFO | 0644, 0), EEXIST);
+  calls = 0;
+  next_error = 0;
+  errno = 0;
+  expect_errno("mkfifo without preopen", mkfifo("/elsewhere/x", 0644), ENOENT);
+  if (calls != 0) {
+    puts("FAIL mkfifo outside every preopen reached the hook");
+    fifo_failures++;
+  }
+  puts(fifo_failures ? "FAIL hooked fifo" : "ok hooked fifo");
+  return fifo_failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/fifo-stock.c" -o "$work/fifo-stock.wasm"
+if inspect_wasm "$work/fifo-stock.wasm" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
+  echo "FAIL: a stock guest calling mkfifo and mknod imported runtime_*" >&2
+  exit 1
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/fifo-stock.c" -I"$work" \
+  "$libdir/waffle-command-cwd.o" -o "$work/fifo-profile.wasm"
+if ! inspect_wasm "$work/fifo-profile.wasm" |
+  grep -qx 'IMPORT=runtime_fs.path_mkfifo:(i32,i32,i32,i32)->(i32)'; then
+  echo "FAIL: a profile guest calling mkfifo and mknod lacks runtime_fs.path_mkfifo:(i32,i32,i32,i32)->(i32)" >&2
+  exit 1
+fi
+# --gc-sections drops the hook, and its import, from a profile guest that never creates a FIFO.
+if printf '%s\n' "$cwd_info" | grep -q '^IMPORT=runtime_fs\.path_mkfifo:'; then
+  echo "FAIL: the command-cwd guest imported runtime_fs.path_mkfifo without calling mkfifo" >&2
+  exit 1
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/fifo-hook.c" -o "$work/fifo-hook.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  fifo_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    fifo_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir "$work/fifo"
+  for guest in fifo-stock fifo-hook; do
+    if ! "$WASMTIME" run "${fifo_wasmtime[@]}" --dir "$work/fifo::/fifo" "$work/$guest.wasm" \
+      > "$work/$guest.out" 2>&1; then
+      echo "FAIL: the $guest guest failed under Wasmtime:" >&2
+      cat "$work/$guest.out" >&2
+      exit 1
+    fi
+  done
+  if [[ -n "$(ls -A "$work/fifo")" ]]; then
+    echo "FAIL: the FIFO guests created entries without a host hook" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

@@ -60,6 +60,8 @@ __waffle_path_filestat_set_mode_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
                           __wasi_lookupflags_t flags);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_chdir_hook(const char *path);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
 __WAFFLE_HOOK extern __wasi_errno_t
@@ -77,5 +79,8 @@ int __waffle_nocwd_fchmodat(int dirfd, const char *path, mode_t mode, int flag);
 int __waffle_nocwd_openat_mode(int dirfd, const char *path, int oflag,
                                mode_t mode);
 int __waffle_nocwd_mkdirat_mode(int dirfd, const char *path, mode_t mode);
+int __waffle_nocwd_mkfifoat(int dirfd, const char *path, mode_t mode);
+// 0 when mknod's mode names a FIFO, else the errno mknod fails with.
+int __waffle_mknod_type_error(mode_t mode);
 
 #endif

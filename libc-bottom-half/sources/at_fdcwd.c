@@ -7,6 +7,7 @@
 // function, which then calls the appropriate WASI function.
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -61,6 +62,24 @@ int mkdirat(int dirfd, const char *pathname, mode_t mode) {
   }
 
   return __waffle_nocwd_mkdirat_mode(dirfd, pathname, mode);
+}
+
+int mkfifoat(int dirfd, const char *pathname, mode_t mode) {
+  if (dirfd == AT_FDCWD || pathname[0] == '/') {
+    return mkfifo(pathname, mode);
+  }
+
+  return __waffle_nocwd_mkfifoat(dirfd, pathname, mode);
+}
+
+int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
+  (void)dev;
+  int error = __waffle_mknod_type_error(mode);
+  if (error != 0) {
+    errno = error;
+    return -1;
+  }
+  return mkfifoat(dirfd, pathname, mode & ~S_IFMT);
 }
 
 int fchmodat(int dirfd, const char *pathname, mode_t mode, int flags) {
