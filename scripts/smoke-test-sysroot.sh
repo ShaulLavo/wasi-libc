@@ -538,6 +538,93 @@ if [[ -n "${WASMTIME:-}" ]]; then
   done
 fi
 
+# 2d. The extended filestat names a FIFO. Preview 1 has no FIFO filetype, so the profile's stat
+#     hooks set __WAFFLE_FILESTAT_EXT_FIFO and libc reports S_IFIFO whatever the filetype says.
+#     Without the flag the filetype decides, as before. The guest links its own stat hooks instead
+#     of waffle-command-cwd.o, so with WASMTIME set it runs against answers it chooses.
+cat > "$work/stat-fifo.c" <<'EOF'
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <wasi/api.h>
+// The layout of __waffle_filestat_ext_t in <wasi/waffle_posix.h>, a private header.
+typedef struct {
+  __wasi_filestat_t stat;
+  uint32_t flags, mode, uid, gid;
+  uint64_t blocks;
+} ext_t;
+_Static_assert(sizeof(ext_t) == 88, "the extended filestat is 88 bytes");
+#define EXT_MODE 1u
+#define EXT_FIFO 8u
+static void answer(const char *name, ext_t *out) {
+  memset(out, 0, sizeof *out);
+  out->stat.ino = 7;
+  out->stat.nlink = 1;
+  out->flags = EXT_MODE;
+  out->mode = 0640;
+  if (strcmp(name, "fifo") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_UNKNOWN;
+    out->flags |= EXT_FIFO;
+  } else if (strcmp(name, "fifo-regular") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_REGULAR_FILE;
+    out->flags |= EXT_FIFO;
+  } else if (strcmp(name, "socket") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_SOCKET_STREAM;
+  } else {
+    out->stat.filetype = __WASI_FILETYPE_REGULAR_FILE;
+  }
+}
+__wasi_errno_t __waffle_path_filestat_get_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                               const char *path, ext_t *out) {
+  (void)fd;
+  (void)flags;
+  answer(path, out);
+  return 0;
+}
+__wasi_errno_t __waffle_fd_filestat_get_hook(__wasi_fd_t fd, ext_t *out) {
+  (void)fd;
+  answer("fifo", out);
+  return 0;
+}
+static int failures;
+static void expect_type(const char *what, int ret, const struct stat *st, mode_t type) {
+  if (ret != 0 || (st->st_mode & S_IFMT) != type || (st->st_mode & 07777) != 0640) {
+    printf("FAIL %s: ret %d mode 0%o, want type 0%o and 0640\n", what, ret,
+           (unsigned)st->st_mode, (unsigned)type);
+    failures++;
+  }
+}
+int main(void) {
+  struct stat st;
+  expect_type("stat fifo", stat("/fifo", &st), &st, S_IFIFO);
+  expect_type("lstat fifo", lstat("/fifo", &st), &st, S_IFIFO);
+  expect_type("fstatat fifo", fstatat(3, "fifo", &st, AT_SYMLINK_NOFOLLOW), &st, S_IFIFO);
+  expect_type("flag over filetype", stat("/fifo-regular", &st), &st, S_IFIFO);
+  expect_type("socket", stat("/socket", &st), &st, S_IFSOCK);
+  expect_type("regular", stat("/file", &st), &st, S_IFREG);
+  expect_type("fstat", fstat(3, &st), &st, S_IFIFO);
+  puts(failures ? "FAIL stat fifo" : "ok stat fifo");
+  return failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
+  -Wl,--max-memory=268435456 "$work/stat-fifo.c" -o "$work/stat-fifo.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  stat_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    stat_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir -p "$work/stat-root"
+  if ! "$WASMTIME" run "${stat_wasmtime[@]}" --dir "$work/stat-root::/" "$work/stat-fifo.wasm" \
+    > "$work/stat-fifo.out" 2>&1; then
+    echo "FAIL: the extended filestat FIFO guest failed under Wasmtime:" >&2
+    cat "$work/stat-fifo.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

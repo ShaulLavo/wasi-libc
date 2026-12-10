@@ -69,11 +69,13 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
    }
 }
 
-// Waffle: the Preview 1 fields, then the inode's permission bits, owner, and
-// 512-byte block count when the filesystem records them.
+// Waffle: the Preview 1 fields, then the FIFO type, the inode's permission
+// bits, owner, and 512-byte block count when the filesystem records them.
 static inline void to_public_stat_ext(const __waffle_filestat_ext_t *in,
                                       struct stat *out) {
   to_public_stat(&in->stat, out);
+  if ((in->flags & __WAFFLE_FILESTAT_EXT_FIFO) != 0)
+    out->st_mode = (out->st_mode & ~S_IFMT) | S_IFIFO;
   if ((in->flags & __WAFFLE_FILESTAT_EXT_MODE) != 0)
     out->st_mode |= in->mode & 07777;
   if ((in->flags & __WAFFLE_FILESTAT_EXT_OWNER) != 0) {
