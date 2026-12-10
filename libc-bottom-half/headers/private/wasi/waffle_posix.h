@@ -37,7 +37,8 @@ typedef struct __waffle_filestat_ext {
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
-// Each returns a WASI errno. ENOSYS means the host has no such support, and the
+// Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
+// included. For the others, ENOSYS means the host has no such support, and the
 // caller falls back to plain Preview 1.
 #ifdef __WAFFLE_PROFILE_HOOKS_DEFINED
 #define __WAFFLE_HOOK

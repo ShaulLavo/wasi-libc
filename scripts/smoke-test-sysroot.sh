@@ -843,7 +843,7 @@ fi
 #     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT or
 #     O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
 #     WASMTIME set it checks the oflags, mode and errno libc hands the host and returns, and that a
-#     hook answering ENOSYS still falls back to Preview 1.
+#     hook's ENOSYS comes back as ENOSYS without a Preview 1 open.
 cat > "$work/open-write.c" <<'EOF'
 #include <errno.h>
 #include <fcntl.h>
@@ -910,15 +910,15 @@ int main(void) {
               EACCES);
   expect_plain("O_RDONLY", open("/w/f", O_RDONLY));
   expect_plain("O_RDONLY O_DIRECTORY", open("/w/dir", O_RDONLY | O_DIRECTORY));
-  // A host without the hook's support answers ENOSYS, and the open falls back to Preview 1.
+  // The host's answer is final: ENOSYS comes back as ENOSYS, and the name is never opened, so a
+  // creating open leaves nothing behind.
   next_error = __WASI_ERRNO_NOSYS;
-  int fd = open("/w/f", O_WRONLY);
-  if (fd < 0 || calls != 1 || seen_oflags != write) {
-    printf("FAIL ENOSYS fallback: ret %d errno %d calls %d\n", fd, errno, calls);
+  expect_hook("host ENOSYS", open("/w/new", O_WRONLY | O_CREAT | O_EXCL, 0600), "new",
+              write | __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, 0600, ENOSYS);
+  if (access("/w/new", F_OK) == 0 || errno != ENOENT) {
+    printf("FAIL host ENOSYS opened the path: errno %d\n", errno);
     failures++;
   }
-  if (fd >= 0)
-    close(fd);
   puts(failures ? "FAIL open write intent" : "ok open write intent");
   return failures != 0;
 }
