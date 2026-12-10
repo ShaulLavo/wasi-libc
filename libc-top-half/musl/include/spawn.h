@@ -19,8 +19,10 @@ struct sched_param;
 #define POSIX_SPAWN_SETPGROUP 2
 #define POSIX_SPAWN_SETSIGDEF 4
 #define POSIX_SPAWN_SETSIGMASK 8
+#ifdef __wasilibc_unmodified_upstream /* Waffle's posix_spawn has no scheduler attributes */
 #define POSIX_SPAWN_SETSCHEDPARAM 16
 #define POSIX_SPAWN_SETSCHEDULER 32
+#endif
 #define POSIX_SPAWN_USEVFORK 64
 #define POSIX_SPAWN_SETSID 128
 
@@ -59,7 +61,7 @@ int posix_spawnattr_getsigmask(const posix_spawnattr_t *__restrict, sigset_t *__
 int posix_spawnattr_setsigdefault(posix_spawnattr_t *__restrict, const sigset_t *__restrict);
 int posix_spawnattr_getsigdefault(const posix_spawnattr_t *__restrict, sigset_t *__restrict);
 
-#ifdef __wasilibc_unmodified_upstream /* WASI has no sched_param */
+#ifdef __wasilibc_unmodified_upstream /* Waffle's posix_spawn has no scheduler attributes */
 int posix_spawnattr_setschedparam(posix_spawnattr_t *__restrict, const struct sched_param *__restrict);
 int posix_spawnattr_getschedparam(const posix_spawnattr_t *__restrict, struct sched_param *__restrict);
 int posix_spawnattr_setschedpolicy(posix_spawnattr_t *, int);

@@ -775,6 +775,67 @@ if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):
   exit 1
 fi
 
+# 6b. <spawn.h> defines a scheduler flag only with the calls that set it. CPython's
+#     parse_posix_spawn_flags (Modules/posixmodule.c) calls posix_spawnattr_setschedpolicy and
+#     posix_spawnattr_setschedparam whenever POSIX_SPAWN_SETSCHEDULER is defined, and reports
+#     the scheduler option as unsupported otherwise. Waffle's posix_spawn has no scheduler, so
+#     the guest must compile, link and take the unsupported branch.
+cat > "$work/spawn-sched.c" <<'EOF'
+#include <errno.h>
+#include <sched.h>
+#include <spawn.h>
+
+static int apply_scheduler(posix_spawnattr_t *attrp, int policy, int priority) {
+#ifdef POSIX_SPAWN_SETSCHEDULER
+  struct sched_param param = {.sched_priority = priority};
+  short flags = 0;
+  int err = posix_spawnattr_getflags(attrp, &flags);
+  if (!err)
+    err = posix_spawnattr_setschedpolicy(attrp, policy);
+  if (!err)
+    err = posix_spawnattr_setschedparam(attrp, &param);
+  if (!err)
+    err = posix_spawnattr_setflags(attrp, flags | POSIX_SPAWN_SETSCHEDULER);
+  return err;
+#else
+  (void)attrp;
+  (void)policy;
+  (void)priority;
+  return ENOTSUP;
+#endif
+}
+
+static int apply_schedparam(posix_spawnattr_t *attrp, int priority) {
+#ifdef POSIX_SPAWN_SETSCHEDPARAM
+  struct sched_param param = {.sched_priority = priority};
+  short flags = 0;
+  int err = posix_spawnattr_getflags(attrp, &flags);
+  if (!err)
+    err = posix_spawnattr_setschedparam(attrp, &param);
+  if (!err)
+    err = posix_spawnattr_setflags(attrp, flags | POSIX_SPAWN_SETSCHEDPARAM);
+  return err;
+#else
+  (void)attrp;
+  (void)priority;
+  return ENOTSUP;
+#endif
+}
+
+int main(void) {
+  posix_spawnattr_t attr;
+  if (posix_spawnattr_init(&attr) != 0)
+    return 1;
+  int sched_err = apply_scheduler(&attr, 0, 0);
+  int param_err = apply_schedparam(&attr, 0);
+  posix_spawnattr_destroy(&attr);
+  return sched_err == ENOTSUP && param_err == ENOTSUP ? 0 : 2;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -D_GNU_SOURCE -Wall -Werror \
+  -Wl,--max-memory=268435456 \
+  "$work/spawn-sched.c" -o "$work/spawn-sched.wasm"
+
 # 7. Timers guest: exact 7 runtime_proc timer import signatures.
 cat > "$work/timers.c" <<'EOF'
 #define _POSIX_C_SOURCE 200809L
