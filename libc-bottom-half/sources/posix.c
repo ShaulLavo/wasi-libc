@@ -266,8 +266,6 @@ int __waffle_truncate(const char *path, off_t length) {
 
   __wasi_errno_t error =
       __waffle_path_truncate_hook(dirfd, relative_path, (__wasi_filesize_t)length);
-  if (error == __WASI_ERRNO_NOSYS)
-    return 1;
   if (error == 0)
     return 0;
   errno = error;

@@ -626,8 +626,8 @@ if [[ -n "${WASMTIME:-}" ]]; then
 fi
 
 # 2e. truncate by path. Under the profile, truncate sends the path to the host through
-#     runtime_fs.path_truncate, so the host can refuse a FIFO with EINVAL without opening it.
-#     Without the hook, or when the host answers ENOSYS, it opens the file and calls ftruncate. A
+#     runtime_fs.path_truncate, so the host can refuse a FIFO with EINVAL without opening it, and
+#     the host's errno is final. Only a link without the hook opens the file and calls ftruncate. A
 #     negative length fails EINVAL before any lookup, as on Linux. The hook guest records what libc
 #     hands the host; the kernel-cwd guest checks the AT_FDCWD sentinel for a relative path.
 cat > "$work/truncate-common.h" <<'EOF'
@@ -724,11 +724,17 @@ int main(void) {
   errno = 0;
   expect_errno("truncate without preopen", truncate("/elsewhere/x", 0), ENOENT);
   expect_no_call("a path outside every preopen");
-  // A host without the import answers ENOSYS: truncate opens the file and calls ftruncate.
+  // The host's answer is final: ENOSYS comes back as ENOSYS and the file is never opened.
   next_error = __WASI_ERRNO_NOSYS;
-  expect_size("truncate ENOSYS fallback", truncate("/trunc/a", 3), "/trunc/a", 3);
+  errno = 0;
+  expect_errno("truncate host ENOSYS", truncate("/trunc/a", 3), ENOSYS);
   calls = 0;
   next_error = 0;
+  struct stat st;
+  if (stat("/trunc/a", &st) != 0 || st.st_size != 10) {
+    puts("FAIL truncate host ENOSYS changed the file");
+    truncate_failures++;
+  }
   if (chdir("/trunc") != 0) {
     puts("FAIL chdir /trunc");
     return 1;

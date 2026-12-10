@@ -7,9 +7,9 @@
 #endif
 
 // Linux refuses a negative length before it looks the path up. Under Waffle's
-// profile the host truncates by path, so a FIFO or other non-regular file fails
-// with EINVAL and is never opened; without the hook, or when the host answers
-// ENOSYS, truncate opens the file and calls ftruncate.
+// profile the host truncates by path and its answer is final, so a FIFO or other
+// non-regular file fails with EINVAL and is never opened. Only a link without
+// the hook opens the file and calls ftruncate.
 int truncate(const char *path, off_t length) {
   if (length < 0) {
     errno = EINVAL;
