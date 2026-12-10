@@ -90,8 +90,9 @@ int fchmod(int, mode_t);
 int fchmodat(int, const char *, mode_t, int);
 mode_t umask(mode_t);
 int mkdir(const char *, mode_t);
-/* Waffle's profile provides mkfifo, mkfifoat, mknod and mknodat (FIFOs only)
-   over runtime_fs.path_mkfifo; a plain link fails with ENOSYS. */
+/* Waffle's profile provides mkfifo, mkfifoat and mknod/mknodat's FIFO case over
+   runtime_fs.path_mkfifo; a plain link fails with ENOSYS. mknod/mknodat create
+   regular files through openat and refuse device and socket nodes. */
 int mkfifo(const char *, mode_t);
 int mkdirat(int, const char *, mode_t);
 int mkfifoat(int, const char *, mode_t);

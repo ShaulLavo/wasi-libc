@@ -72,32 +72,36 @@ int mkfifoat(int dirfd, const char *pathname, mode_t mode) {
   return __waffle_nocwd_mkfifoat(dirfd, pathname, mode);
 }
 
-// Waffle's host creates FIFOs only. Any other type fails as it does for an
-// unprivileged POSIX caller: EPERM for a known type, EINVAL for bits naming none.
-static int mknod_type_error(mode_t mode) {
+// Like Linux, type 0 or S_IFREG creates an empty regular file without opening it.
+static int mknod_regular(int dirfd, const char *pathname, mode_t mode) {
+  int fd = openat(dirfd, pathname, O_RDONLY | O_CREAT | O_EXCL, mode & 07777);
+  if (fd < 0)
+    return -1;
+  close(fd);
+  return 0;
+}
+
+// Waffle's host creates FIFOs, and regular files come from openat. Other types
+// fail as for an unprivileged POSIX caller: EPERM for a known type, EINVAL for
+// bits that name none.
+int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
+  (void)dev;
   switch (mode & S_IFMT) {
   case S_IFIFO:
-    return 0;
+    return mkfifoat(dirfd, pathname, mode);
   case 0:
   case S_IFREG:
+    return mknod_regular(dirfd, pathname, mode);
   case S_IFDIR:
   case S_IFCHR:
   case S_IFBLK:
   case S_IFSOCK:
-    return EPERM;
+    errno = EPERM;
+    return -1;
   default:
-    return EINVAL;
-  }
-}
-
-int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t dev) {
-  (void)dev;
-  int error = mknod_type_error(mode);
-  if (error != 0) {
-    errno = error;
+    errno = EINVAL;
     return -1;
   }
-  return mkfifoat(dirfd, pathname, mode);
 }
 
 int mknod(const char *pathname, mode_t mode, dev_t dev) {
