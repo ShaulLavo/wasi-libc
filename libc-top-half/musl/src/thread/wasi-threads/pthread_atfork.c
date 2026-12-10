@@ -8,6 +8,11 @@
 #define realloc undef
 #define free undef
 
+/* funcs is the newest registration; next leads to older ones and prev back
+ * to newer ones. Only pthread_atfork writes the list. __fork_handler walks it
+ * with a cursor local to the call, so a handler that leaves fork() through a
+ * nonlocal jump cannot change which handlers a later fork() runs, or their
+ * order. */
 static struct atfork_funcs {
 	void (*prepare)(void);
 	void (*parent)(void);
@@ -15,26 +20,25 @@ static struct atfork_funcs {
 	struct atfork_funcs *prev, *next;
 } *funcs;
 
-static volatile int lock[1];
+DECLARE_STRONG_LOCK(lock, static);
 
 void __fork_handler(int who)
 {
 	struct atfork_funcs *p;
-	if (!funcs) return;
 	if (who < 0) {
-		LOCK(lock);
-		for (p=funcs; p; p = p->next) {
+		/* Held until the completion pass, so the list cannot change
+		 * between prepare and parent or child. */
+		STRONG_LOCK(lock);
+		for (p=funcs; p; p=p->next)
 			if (p->prepare) p->prepare();
-			funcs = p;
-		}
-	} else {
-		for (p=funcs; p; p = p->prev) {
-			if (!who && p->parent) p->parent();
-			else if (who && p->child) p->child();
-			funcs = p;
-		}
-		UNLOCK(lock);
+		return;
 	}
+	for (p=funcs; p && p->next; p=p->next);
+	for (; p; p=p->prev) {
+		void (*f)(void) = who ? p->child : p->parent;
+		if (f) f();
+	}
+	STRONG_UNLOCK(lock);
 }
 
 int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void))
@@ -42,7 +46,7 @@ int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(vo
 	struct atfork_funcs *new = malloc(sizeof *new);
 	if (!new) return ENOMEM;
 
-	LOCK(lock);
+	STRONG_LOCK(lock);
 	new->next = funcs;
 	new->prev = 0;
 	new->prepare = prepare;
@@ -50,6 +54,6 @@ int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(vo
 	new->child = child;
 	if (funcs) funcs->prev = new;
 	funcs = new;
-	UNLOCK(lock);
+	STRONG_UNLOCK(lock);
 	return 0;
 }
