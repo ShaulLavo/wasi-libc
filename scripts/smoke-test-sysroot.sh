@@ -542,8 +542,8 @@ fi
 #     hooks set __WAFFLE_FILESTAT_EXT_FIFO and libc reports S_IFIFO whatever the filetype says.
 #     Without the flag the filetype decides, as before. __WAFFLE_FILESTAT_EXT_RDEV carries a
 #     character device's number, in musl's dev_t layout, into st_rdev; without the flag st_rdev
-#     stays 0. The guest links its own stat hooks instead
-#     of waffle-command-cwd.o, so with WASMTIME set it runs against answers it chooses.
+#     stays 0 whatever the rdev word holds. The guest links its own stat hooks instead of
+#     waffle-command-cwd.o, so with WASMTIME set it runs against answers it chooses.
 cat > "$work/stat-fifo.c" <<'EOF'
 #include <fcntl.h>
 #include <stdint.h>
@@ -584,8 +584,15 @@ static void answer(const char *name, ext_t *out) {
     out->stat.filetype = __WASI_FILETYPE_CHARACTER_DEVICE;
     out->flags |= EXT_RDEV;
     out->rdev = MAKEDEV(136, 300);
-  } else if (strcmp(name, "char") == 0) {
+  } else if (strcmp(name, "wide") == 0) {
+    // A major above 4095 sets bits 32 and up, which a 32-bit copy would lose.
     out->stat.filetype = __WASI_FILETYPE_CHARACTER_DEVICE;
+    out->flags |= EXT_RDEV;
+    out->rdev = MAKEDEV(4097, 1);
+  } else if (strcmp(name, "char") == 0) {
+    // A device number without the flag is not reported.
+    out->stat.filetype = __WASI_FILETYPE_CHARACTER_DEVICE;
+    out->rdev = MAKEDEV(1, 3);
   } else {
     out->stat.filetype = __WASI_FILETYPE_REGULAR_FILE;
   }
@@ -622,6 +629,11 @@ int main(void) {
   expect_type("rdev", stat("/pts", &st), &st, S_IFCHR);
   if (MAJOR(st.st_rdev) != 136 || MINOR(st.st_rdev) != 300) {
     printf("FAIL rdev: %u:%u, want 136:300\n", MAJOR(st.st_rdev), MINOR(st.st_rdev));
+    failures++;
+  }
+  expect_type("wide rdev", stat("/wide", &st), &st, S_IFCHR);
+  if (MAJOR(st.st_rdev) != 4097 || MINOR(st.st_rdev) != 1) {
+    printf("FAIL wide rdev: %u:%u, want 4097:1\n", MAJOR(st.st_rdev), MINOR(st.st_rdev));
     failures++;
   }
   expect_type("no rdev", stat("/char", &st), &st, S_IFCHR);
