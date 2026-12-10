@@ -508,6 +508,11 @@ if (WASI STREQUAL "p1")
     musl/src/network/serv.c
   )
 
+  # pthread_atfork's registry. waffle-continuation-fork.o's fork() runs the
+  # handlers; a program without it registers handlers that never run, as on
+  # any system where it never forks.
+  list(APPEND top_half_sources musl/src/thread/wasi-threads/pthread_atfork.c)
+
   # musl's resolver: getaddrinfo, getnameinfo, gethostby*, getservby*, the
   # res_* and dn_* calls, and what they share. It speaks DNS over the UDP and
   # TCP sockets in waffle-sockets.c, so libc-bottom-half links it into

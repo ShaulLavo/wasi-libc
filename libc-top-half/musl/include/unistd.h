@@ -132,6 +132,12 @@ int pause(void);
 #ifdef __wasilibc_unmodified_upstream /* WASI has no fork */
 pid_t fork(void);
 pid_t _Fork(void);
+#elif defined(_WAFFLE_FORK_PROFILE) && defined(_WAFFLE_CONTINUATION_FORK)
+#error "_WAFFLE_FORK_PROFILE and _WAFFLE_CONTINUATION_FORK select different fork() implementations"
+#elif defined(_WAFFLE_CONTINUATION_FORK)
+/* waffle-continuation-fork.o defines fork() for programs the wafflify pass
+   transforms. Declared as a function so configure probes link it. */
+pid_t fork(void);
 #elif defined(_WAFFLE_FORK_PROFILE)
 #if !defined(__wasm_exception_handling__) || !defined(__WASM_EXCEPTIONS__)
 #error "Waffle fork profile requires -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false and -lsetjmp"
