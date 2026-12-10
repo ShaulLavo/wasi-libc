@@ -110,14 +110,19 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
   __wasi_fd_t newfd;
   __wasi_oflags_t base_oflags = (__wasi_oflags_t)((oflag >> 12) & 0xfff);
   bool want_noctty = (oflag & O_NOCTTY) != 0;
+  // Waffle: an open for writing tells the host so, which refuses a directory
+  // with EISDIR in the same lookup.
+  bool want_write = (oflag & O_WRONLY) != 0;
   __wasi_oflags_t hook_oflags =
-      base_oflags | (want_noctty ? __WAFFLE_OFLAGS_NOCTTY : 0);
-  error = __WASI_ERRNO_NOSYS;
-  if ((with_mode || want_noctty) && __waffle_path_open_hook)
+      base_oflags | (want_noctty ? __WAFFLE_OFLAGS_NOCTTY : 0) |
+      (want_write ? __WAFFLE_OFLAGS_WRITE : 0);
+  // Once the hook runs, the host's errno is final, ENOSYS included: a plain
+  // Preview 1 open after a refusal could open a directory for writing.
+  if ((with_mode || want_noctty || want_write) && __waffle_path_open_hook)
     error = __waffle_path_open_hook(fd, lookup_flags, path, hook_oflags,
                                     fs_rights_base, fs_rights_inheriting,
                                     fs_flags, mode & 07777, &newfd);
-  if (error == __WASI_ERRNO_NOSYS)
+  else
     error = __wasi_path_open(fd, lookup_flags, path, base_oflags,
                              fs_rights_base, fs_rights_inheriting, fs_flags,
                              &newfd);

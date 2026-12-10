@@ -838,6 +838,108 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2f. Write intent. Under the profile, an open for writing (O_WRONLY or O_RDWR) goes through the
+#     path_open_mode hook with __WAFFLE_OFLAGS_WRITE, so the host can refuse a directory with
+#     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT or
+#     O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
+#     WASMTIME set it checks the oflags, mode and errno libc hands the host and returns, and that a
+#     hook's ENOSYS comes back as ENOSYS without a Preview 1 open.
+cat > "$work/open-write.c" <<'EOF'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <wasi/api.h>
+static int failures;
+static int calls;
+static __wasi_fd_t seen_fd;
+static char seen_path[32];
+static __wasi_oflags_t seen_oflags;
+static uint32_t seen_mode;
+static __wasi_errno_t next_error = __WASI_ERRNO_ACCES;
+__wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirflags,
+                                       const char *path, __wasi_oflags_t oflags,
+                                       __wasi_rights_t base, __wasi_rights_t inheriting,
+                                       __wasi_fdflags_t fdflags, uint32_t mode,
+                                       __wasi_fd_t *opened) {
+  (void)dirflags, (void)base, (void)inheriting, (void)fdflags, (void)opened;
+  calls++;
+  seen_fd = fd;
+  strncpy(seen_path, path, sizeof seen_path - 1);
+  seen_oflags = oflags;
+  seen_mode = mode;
+  return next_error;
+}
+// The hook refuses with EACCES unless told otherwise, so each call shows up as -1 EACCES.
+static void expect_hook(const char *what, int ret, const char *path, __wasi_oflags_t oflags,
+                        uint32_t mode, int want_errno) {
+  if (ret != -1 || errno != want_errno || calls != 1 || seen_fd != 3 ||
+      strcmp(seen_path, path) != 0 || seen_oflags != oflags || seen_mode != mode) {
+    printf("FAIL %s: ret %d errno %d calls %d fd %u path %s oflags %#x mode %o\n", what, ret,
+           errno, calls, (unsigned)seen_fd, seen_path, (unsigned)seen_oflags,
+           (unsigned)seen_mode);
+    failures++;
+  }
+  calls = 0;
+  errno = 0;
+}
+static void expect_plain(const char *what, int ret) {
+  if (ret < 0 || calls != 0) {
+    printf("FAIL %s: ret %d errno %d calls %d, want a Preview 1 open\n", what, ret, errno,
+           calls);
+    failures++;
+  }
+  if (ret >= 0)
+    close(ret);
+  calls = 0;
+}
+int main(void) {
+  const __wasi_oflags_t write = 32, noctty = 16;
+  next_error = __WASI_ERRNO_ISDIR;
+  expect_hook("O_WRONLY dir", open("/w/dir", O_WRONLY), "dir", write, 0, EISDIR);
+  expect_hook("O_RDWR dir", open("/w/dir", O_RDWR | O_DIRECTORY), "dir",
+              write | __WASI_OFLAGS_DIRECTORY, 0, EISDIR);
+  next_error = __WASI_ERRNO_ACCES;
+  expect_hook("O_RDWR", open("/w/f", O_RDWR), "f", write, 0, EACCES);
+  expect_hook("O_WRONLY O_CREAT O_TRUNC", open("/w/f", O_WRONLY | O_CREAT | O_TRUNC, 0640), "f",
+              write | __WASI_OFLAGS_CREAT | __WASI_OFLAGS_TRUNC, 0640, EACCES);
+  expect_hook("O_RDONLY O_CREAT", open("/w/f", O_RDONLY | O_CREAT, 0600), "f",
+              __WASI_OFLAGS_CREAT, 0600, EACCES);
+  expect_hook("O_WRONLY O_NOCTTY", open("/w/f", O_WRONLY | O_NOCTTY), "f", write | noctty, 0,
+              EACCES);
+  expect_plain("O_RDONLY", open("/w/f", O_RDONLY));
+  expect_plain("O_RDONLY O_DIRECTORY", open("/w/dir", O_RDONLY | O_DIRECTORY));
+  // The host's answer is final: ENOSYS comes back as ENOSYS, and the name is never opened, so a
+  // creating open leaves nothing behind.
+  next_error = __WASI_ERRNO_NOSYS;
+  expect_hook("host ENOSYS", open("/w/new", O_WRONLY | O_CREAT | O_EXCL, 0600), "new",
+              write | __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, 0600, ENOSYS);
+  if (access("/w/new", F_OK) == 0 || errno != ENOENT) {
+    printf("FAIL host ENOSYS opened the path: errno %d\n", errno);
+    failures++;
+  }
+  puts(failures ? "FAIL open write intent" : "ok open write intent");
+  return failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/open-write.c" -o "$work/open-write.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  write_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    write_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir -p "$work/w/dir"
+  : > "$work/w/f"
+  if ! "$WASMTIME" run "${write_wasmtime[@]}" --dir "$work/w::/w" "$work/open-write.wasm" \
+    > "$work/open-write.out" 2>&1; then
+    echo "FAIL: the open-write guest failed under Wasmtime:" >&2
+    cat "$work/open-write.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>
