@@ -625,6 +625,213 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2e. truncate by path. Under the profile, truncate sends the path to the host through
+#     runtime_fs.path_truncate, so the host can refuse a FIFO with EINVAL without opening it.
+#     Without the hook, or when the host answers ENOSYS, it opens the file and calls ftruncate. A
+#     negative length fails EINVAL before any lookup, as on Linux. The hook guest records what libc
+#     hands the host; the kernel-cwd guest checks the AT_FDCWD sentinel for a relative path.
+cat > "$work/truncate-common.h" <<'EOF'
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int truncate_failures;
+static void expect_errno(const char *what, int ret, int want) {
+  if (ret != -1 || errno != want) {
+    printf("FAIL %s: ret %d errno %d, want -1 errno %d\n", what, ret, errno, want);
+    truncate_failures++;
+  }
+}
+__attribute__((unused)) static void expect_size(const char *what, int ret, const char *path,
+                                                off_t size) {
+  struct stat st;
+  if (ret != 0 || stat(path, &st) != 0 || st.st_size != size) {
+    printf("FAIL %s: ret %d errno %d, want size %lld\n", what, ret, errno, (long long)size);
+    truncate_failures++;
+  }
+}
+__attribute__((unused)) static void make_file(const char *path) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0 || write(fd, "0123456789", 10) != 10 || close(fd) != 0) {
+    printf("FAIL create %s\n", path);
+    truncate_failures++;
+  }
+}
+EOF
+cat > "$work/truncate-stock.c" <<'EOF'
+#include "truncate-common.h"
+int main(void) {
+  make_file("/trunc/a");
+  expect_size("stock truncate", truncate("/trunc/a", 4), "/trunc/a", 4);
+  expect_size("stock truncate grow", truncate("/trunc/a", 12), "/trunc/a", 12);
+  errno = 0;
+  expect_errno("stock truncate negative", truncate("/trunc/a", -1), EINVAL);
+  errno = 0;
+  expect_errno("stock truncate missing", truncate("/trunc/missing", 0), ENOENT);
+  unlink("/trunc/a");
+  puts(truncate_failures ? "FAIL stock truncate" : "ok stock truncate");
+  return truncate_failures != 0;
+}
+EOF
+cat > "$work/truncate-hook.c" <<'EOF'
+#include <wasi/api.h>
+#include "truncate-common.h"
+static int calls;
+static __wasi_fd_t seen_fd;
+static char seen_path[32];
+static __wasi_filesize_t seen_size;
+static __wasi_errno_t next_error;
+__wasi_errno_t __waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
+                                           __wasi_filesize_t size) {
+  calls++;
+  seen_fd = fd;
+  strncpy(seen_path, path, sizeof seen_path - 1);
+  seen_size = size;
+  return next_error;
+}
+static void expect_call(const char *what, int ret, int fd, const char *path,
+                        __wasi_filesize_t size) {
+  if (ret != 0 || calls != 1 || (int)seen_fd != fd || strcmp(seen_path, path) != 0 ||
+      seen_size != size) {
+    printf("FAIL %s: ret %d calls %d fd %u path %s size %llu\n", what, ret, calls,
+           (unsigned)seen_fd, seen_path, (unsigned long long)seen_size);
+    truncate_failures++;
+  }
+  calls = 0;
+}
+static void expect_no_call(const char *what) {
+  if (calls != 0) {
+    printf("FAIL %s reached the hook\n", what);
+    truncate_failures++;
+  }
+  calls = 0;
+}
+int main(void) {
+  int preopen = 3;
+  make_file("/trunc/a");
+  expect_call("truncate", truncate("/trunc/a", 5), preopen, "a", 5);
+  expect_call("truncate large", truncate("/trunc/a", 0x100000000LL), preopen, "a", 0x100000000ULL);
+  next_error = __WASI_ERRNO_INVAL;
+  errno = 0;
+  expect_errno("truncate host EINVAL", truncate("/trunc/a", 0), EINVAL);
+  calls = 0;
+  next_error = 0;
+  errno = 0;
+  expect_errno("truncate negative", truncate("/trunc/a", -1), EINVAL);
+  expect_no_call("a negative length");
+  errno = 0;
+  expect_errno("truncate without preopen", truncate("/elsewhere/x", 0), ENOENT);
+  expect_no_call("a path outside every preopen");
+  // A host without the import answers ENOSYS: truncate opens the file and calls ftruncate.
+  next_error = __WASI_ERRNO_NOSYS;
+  expect_size("truncate ENOSYS fallback", truncate("/trunc/a", 3), "/trunc/a", 3);
+  calls = 0;
+  next_error = 0;
+  if (chdir("/trunc") != 0) {
+    puts("FAIL chdir /trunc");
+    return 1;
+  }
+  expect_call("relative truncate", truncate("a", 7), preopen, "a", 7);
+  unlink("/trunc/a");
+  puts(truncate_failures ? "FAIL hooked truncate" : "ok hooked truncate");
+  return truncate_failures != 0;
+}
+EOF
+cat > "$work/truncate-kernel-cwd.c" <<'EOF'
+#include <stdlib.h>
+#include <wasi/api.h>
+#include "truncate-common.h"
+static int calls;
+static __wasi_fd_t seen_fd;
+static char seen_path[32];
+static __wasi_filesize_t seen_size;
+__wasi_errno_t __waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used) {
+  *used = 1;
+  if (capacity < 1)
+    return 0;
+  buf[0] = '/';
+  return 0;
+}
+__wasi_errno_t __waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
+                                           __wasi_filesize_t size) {
+  calls++;
+  seen_fd = fd;
+  strncpy(seen_path, path, sizeof seen_path - 1);
+  seen_size = size;
+  return 0;
+}
+extern void __wasilibc_set_initial_cwd(char *new_cwd);
+int main(void) {
+  __wasilibc_set_initial_cwd(strdup("/"));
+  int ret = truncate("rel", 9);
+  if (ret != 0 || calls != 1 || seen_fd != 0xfffffffeu || strcmp(seen_path, "rel") != 0 ||
+      seen_size != 9) {
+    printf("FAIL kernel-cwd truncate: ret %d calls %d fd %#x path %s size %llu\n", ret, calls,
+           (unsigned)seen_fd, seen_path, (unsigned long long)seen_size);
+    truncate_failures++;
+  }
+  calls = 0;
+  errno = 0;
+  expect_errno("kernel-cwd empty path", truncate("", 0), ENOENT);
+  if (calls != 0) {
+    puts("FAIL an empty path reached the hook");
+    truncate_failures++;
+  }
+  puts(truncate_failures ? "FAIL kernel-cwd truncate" : "ok kernel-cwd truncate");
+  return truncate_failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/truncate-stock.c" \
+  -o "$work/truncate-stock.wasm"
+if inspect_wasm "$work/truncate-stock.wasm" | grep -E '^IMPORT=runtime_(proc|fs|net)\.'; then
+  echo "FAIL: a stock guest calling truncate imported runtime_*" >&2
+  exit 1
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/truncate-stock.c" \
+  "$libdir/waffle-command-cwd.o" -o "$work/truncate-profile.wasm"
+if ! inspect_wasm "$work/truncate-profile.wasm" |
+  grep -qx 'IMPORT=runtime_fs.path_truncate:(i32,i32,i32,i64)->(i32)'; then
+  echo "FAIL: a profile guest calling truncate lacks runtime_fs.path_truncate:(i32,i32,i32,i64)->(i32)" >&2
+  exit 1
+fi
+# --gc-sections drops the hook, and its import, from a profile guest that never truncates by path.
+if printf '%s\n' "$cwd_info" | grep -q '^IMPORT=runtime_fs\.path_truncate:'; then
+  echo "FAIL: the command-cwd guest imported runtime_fs.path_truncate without calling truncate" >&2
+  exit 1
+fi
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/truncate-hook.c" \
+  -o "$work/truncate-hook.wasm"
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/truncate-kernel-cwd.c" \
+  -o "$work/truncate-kernel-cwd.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  truncate_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    truncate_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  mkdir "$work/trunc"
+  for guest in truncate-stock truncate-hook; do
+    if ! "$WASMTIME" run "${truncate_wasmtime[@]}" --dir "$work/trunc::/trunc" \
+      "$work/$guest.wasm" > "$work/$guest.out" 2>&1; then
+      echo "FAIL: the $guest guest failed under Wasmtime:" >&2
+      cat "$work/$guest.out" >&2
+      exit 1
+    fi
+  done
+  mkdir "$work/trunc-root"
+  if ! "$WASMTIME" run "${truncate_wasmtime[@]}" --dir "$work/trunc-root::/" \
+    "$work/truncate-kernel-cwd.wasm" > "$work/truncate-kernel-cwd.out" 2>&1; then
+    echo "FAIL: the truncate-kernel-cwd guest failed under Wasmtime:" >&2
+    cat "$work/truncate-kernel-cwd.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

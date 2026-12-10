@@ -147,6 +147,10 @@ __waffle_runtime_fs_path_filestat_set_mode(uint32_t fd, const char *path, uint32
 __attribute__((import_module("runtime_fs"), import_name("path_mkfifo"))) extern uint32_t
 __waffle_runtime_fs_path_mkfifo(uint32_t fd, const char *path, uint32_t path_len, uint32_t mode);
 
+__attribute__((import_module("runtime_fs"), import_name("path_truncate"))) extern uint32_t
+__waffle_runtime_fs_path_truncate(uint32_t fd, const char *path, uint32_t path_len,
+                                  uint64_t size);
+
 __attribute__((import_module("runtime_fs"), import_name("chdir"))) extern uint32_t
 __waffle_runtime_fs_chdir(const char *path, uint32_t path_len);
 
@@ -208,6 +212,11 @@ __wasi_errno_t __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint3
 
 __wasi_errno_t __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode) {
   return (__wasi_errno_t)__waffle_runtime_fs_path_mkfifo(fd, path, (uint32_t)strlen(path), mode);
+}
+
+__wasi_errno_t __waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
+                                           __wasi_filesize_t size) {
+  return (__wasi_errno_t)__waffle_runtime_fs_path_truncate(fd, path, (uint32_t)strlen(path), size);
 }
 
 __wasi_errno_t __waffle_chdir_hook(const char *path) {

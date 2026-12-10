@@ -64,6 +64,9 @@ __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
                           __wasi_lookupflags_t flags);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
+                            __wasi_filesize_t size);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_chdir_hook(const char *path);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
 __WAFFLE_HOOK extern __wasi_errno_t
@@ -82,5 +85,8 @@ int __waffle_nocwd_openat_mode(int dirfd, const char *path, int oflag,
                                mode_t mode);
 int __waffle_nocwd_mkdirat_mode(int dirfd, const char *path, mode_t mode);
 int __waffle_nocwd_mkfifoat(int dirfd, const char *path, mode_t mode);
+// truncate's route through the path-truncate hook: 0 or -1 with errno when the
+// host answered, 1 when there is no hook or the host answered ENOSYS.
+int __waffle_truncate(const char *path, off_t length);
 
 #endif

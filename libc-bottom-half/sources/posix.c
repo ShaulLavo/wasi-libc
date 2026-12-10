@@ -252,6 +252,28 @@ int mkfifo(const char *path, mode_t mode) {
   return __waffle_nocwd_mkfifoat(dirfd, relative_path, mode);
 }
 
+int __waffle_truncate(const char *path, off_t length) {
+  if (!__waffle_path_truncate_hook)
+    return 1;
+  char *relative_path;
+  int dirfd = find_relpath(path, &relative_path);
+
+  // If we can't find a preopen for it, fail as if we can't find the path.
+  if (dirfd == -1) {
+    errno = ENOENT;
+    return -1;
+  }
+
+  __wasi_errno_t error =
+      __waffle_path_truncate_hook(dirfd, relative_path, (__wasi_filesize_t)length);
+  if (error == __WASI_ERRNO_NOSYS)
+    return 1;
+  if (error == 0)
+    return 0;
+  errno = error;
+  return -1;
+}
+
 DIR *opendir(const char *dirname) {
   char *relative_path;
   int dirfd = find_relpath(dirname, &relative_path);
