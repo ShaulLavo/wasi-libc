@@ -540,7 +540,9 @@ fi
 
 # 2d. The extended filestat names a FIFO. Preview 1 has no FIFO filetype, so the profile's stat
 #     hooks set __WAFFLE_FILESTAT_EXT_FIFO and libc reports S_IFIFO whatever the filetype says.
-#     Without the flag the filetype decides, as before. The guest links its own stat hooks instead
+#     Without the flag the filetype decides, as before. __WAFFLE_FILESTAT_EXT_RDEV carries a
+#     character device's number, in musl's dev_t layout, into st_rdev; without the flag st_rdev
+#     stays 0. The guest links its own stat hooks instead
 #     of waffle-command-cwd.o, so with WASMTIME set it runs against answers it chooses.
 cat > "$work/stat-fifo.c" <<'EOF'
 #include <fcntl.h>
@@ -553,11 +555,17 @@ cat > "$work/stat-fifo.c" <<'EOF'
 typedef struct {
   __wasi_filestat_t stat;
   uint32_t flags, mode, uid, gid;
-  uint64_t blocks;
+  uint64_t blocks, rdev;
 } ext_t;
-_Static_assert(sizeof(ext_t) == 88, "the extended filestat is 88 bytes");
+_Static_assert(sizeof(ext_t) == 96, "the extended filestat is 96 bytes");
 #define EXT_MODE 1u
 #define EXT_FIFO 8u
+#define EXT_RDEV 16u
+// musl's dev_t layout (makedev, major, minor); wasi-libc installs no <sys/sysmacros.h>.
+#define MAKEDEV(x, y) ((((x) & 0xfffff000ULL) << 32) | (((x) & 0xfffULL) << 8) | \
+                       (((y) & 0xffffff00ULL) << 12) | ((y) & 0xffULL))
+#define MAJOR(d) ((unsigned)((((d) >> 31 >> 1) & 0xfffff000) | (((d) >> 8) & 0x00000fff)))
+#define MINOR(d) ((unsigned)((((d) >> 12) & 0xffffff00) | ((d) & 0x000000ff)))
 static void answer(const char *name, ext_t *out) {
   memset(out, 0, sizeof *out);
   out->stat.ino = 7;
@@ -572,6 +580,12 @@ static void answer(const char *name, ext_t *out) {
     out->flags |= EXT_FIFO;
   } else if (strcmp(name, "socket") == 0) {
     out->stat.filetype = __WASI_FILETYPE_SOCKET_STREAM;
+  } else if (strcmp(name, "pts") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_CHARACTER_DEVICE;
+    out->flags |= EXT_RDEV;
+    out->rdev = MAKEDEV(136, 300);
+  } else if (strcmp(name, "char") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_CHARACTER_DEVICE;
   } else {
     out->stat.filetype = __WASI_FILETYPE_REGULAR_FILE;
   }
@@ -605,6 +619,16 @@ int main(void) {
   expect_type("socket", stat("/socket", &st), &st, S_IFSOCK);
   expect_type("regular", stat("/file", &st), &st, S_IFREG);
   expect_type("fstat", fstat(3, &st), &st, S_IFIFO);
+  expect_type("rdev", stat("/pts", &st), &st, S_IFCHR);
+  if (MAJOR(st.st_rdev) != 136 || MINOR(st.st_rdev) != 300) {
+    printf("FAIL rdev: %u:%u, want 136:300\n", MAJOR(st.st_rdev), MINOR(st.st_rdev));
+    failures++;
+  }
+  expect_type("no rdev", stat("/char", &st), &st, S_IFCHR);
+  if (st.st_rdev != 0) {
+    printf("FAIL no rdev: %llu, want 0\n", (unsigned long long)st.st_rdev);
+    failures++;
+  }
   puts(failures ? "FAIL stat fifo" : "ok stat fifo");
   return failures != 0;
 }

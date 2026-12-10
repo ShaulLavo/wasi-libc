@@ -70,7 +70,7 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
 }
 
 // Waffle: the Preview 1 fields, then the FIFO type, the inode's permission
-// bits, owner, and 512-byte block count when the filesystem records them.
+// bits, owner, 512-byte block count, and device number when the host reports them.
 static inline void to_public_stat_ext(const __waffle_filestat_ext_t *in,
                                       struct stat *out) {
   to_public_stat(&in->stat, out);
@@ -86,6 +86,8 @@ static inline void to_public_stat_ext(const __waffle_filestat_ext_t *in,
     out->st_blocks = (blkcnt_t)in->blocks;
     out->st_blksize = 4096;
   }
+  if ((in->flags & __WAFFLE_FILESTAT_EXT_RDEV) != 0)
+    out->st_rdev = (dev_t)in->rdev;
 }
 #elif defined(__wasip2__) || defined(__wasip3__)
 #ifdef __wasip3__
