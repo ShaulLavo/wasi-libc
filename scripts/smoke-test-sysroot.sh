@@ -190,7 +190,9 @@ fi
 #     runtime_fs.path_mkfifo; mknod of any other type fails before it (EPERM for a known type,
 #     EINVAL for bits naming none). A stock link imports nothing and fails with ENOSYS. The hook
 #     guest links its own recording hook instead of waffle-command-cwd.o, so with WASMTIME set it
-#     checks the dirfd, relative path and mode libc hands the host, and the errno it returns.
+#     checks the dirfd, relative path and mode libc hands the host, and the errno it returns, for
+#     absolute paths, a dirfd, and relative paths after chdir. The kernel-cwd guest also answers
+#     the getcwd hook, so libc takes the kernel working directory route.
 cat > "$work/fifo-types.h" <<'EOF'
 #include <errno.h>
 #include <fcntl.h>
@@ -240,6 +242,7 @@ int main(void) {
 EOF
 cat > "$work/fifo-hook.c" <<'EOF'
 #include <string.h>
+#include <unistd.h>
 #include <wasi/api.h>
 #include "fifo-types.h"
 static int calls;
@@ -293,7 +296,78 @@ int main(void) {
     puts("FAIL mkfifo outside every preopen reached the hook");
     fifo_failures++;
   }
+  calls = 0;
+  if (chdir("/fifo") != 0) {
+    puts("FAIL chdir /fifo");
+    return 1;
+  }
+  expect_call("relative mkfifo", mkfifo("r", 0644), preopen, "r", 0644);
+  expect_call("mkfifoat AT_FDCWD", mkfifoat(AT_FDCWD, "r2", 0600), preopen, "r2", 0600);
+  expect_call("relative mknod", mknod("r3", S_IFIFO | 0640, 0), preopen, "r3", 0640);
   puts(fifo_failures ? "FAIL hooked fifo" : "ok hooked fifo");
+  return fifo_failures != 0;
+}
+EOF
+# With a kernel working directory (a getcwd hook that answers) and a '/' preopen, a relative path
+# reaches the host as the AT_FDCWD sentinel 0xfffffffe and its own spelling.
+cat > "$work/fifo-kernel-cwd.c" <<'EOF'
+#include <stdlib.h>
+#include <string.h>
+#include <wasi/api.h>
+#include "fifo-types.h"
+static int calls;
+static __wasi_fd_t seen_fd;
+static char seen_path[32];
+static uint32_t seen_mode;
+__wasi_errno_t __waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used) {
+  *used = 1;
+  if (capacity < 1)
+    return 0;
+  buf[0] = '/';
+  return 0;
+}
+__wasi_errno_t __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode) {
+  calls++;
+  seen_fd = fd;
+  strncpy(seen_path, path, sizeof seen_path - 1);
+  seen_mode = mode;
+  return 0;
+}
+static void expect_sentinel(const char *what, int ret, const char *path, uint32_t mode) {
+  if (ret != 0 || calls != 1 || seen_fd != 0xfffffffeu || strcmp(seen_path, path) != 0 ||
+      seen_mode != mode) {
+    printf("FAIL %s: ret %d calls %d fd %#x path %s mode %o\n", what, ret, calls,
+           (unsigned)seen_fd, seen_path, (unsigned)seen_mode);
+    fifo_failures++;
+  }
+  calls = 0;
+}
+// What waffle-command-cwd.o's startup does with the cwd runtime_proc.cwd reports.
+extern void __wasilibc_set_initial_cwd(char *new_cwd);
+int main(void) {
+  __wasilibc_set_initial_cwd(strdup("/"));
+  int dirfd = open("/", O_RDONLY | O_DIRECTORY);
+  if (dirfd < 0) {
+    puts("FAIL open /");
+    return 1;
+  }
+  check_other_types(dirfd);
+  if (calls != 0) {
+    puts("FAIL mknod of a non-FIFO type reached the hook");
+    return 1;
+  }
+  expect_sentinel("kernel-cwd mkfifo", mkfifo("rel", 0644), "rel", 0644);
+  expect_sentinel("kernel-cwd mkfifoat", mkfifoat(AT_FDCWD, "rel2", 0600), "rel2", 0600);
+  expect_sentinel("kernel-cwd mknodat", mknodat(AT_FDCWD, "rel3", S_IFIFO | 04755, 0), "rel3",
+                  04755);
+  expect_sentinel("kernel-cwd mknod", mknod("rel4", S_IFIFO | 0640, 9), "rel4", 0640);
+  errno = 0;
+  expect_errno("kernel-cwd empty path", mkfifo("", 0644), ENOENT);
+  if (calls != 0) {
+    puts("FAIL an empty path reached the hook");
+    fifo_failures++;
+  }
+  puts(fifo_failures ? "FAIL kernel-cwd fifo" : "ok kernel-cwd fifo");
   return fifo_failures != 0;
 }
 EOF
@@ -318,6 +392,9 @@ if printf '%s\n' "$cwd_info" | grep -q '^IMPORT=runtime_fs\.path_mkfifo:'; then
 fi
 "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
   -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/fifo-hook.c" -o "$work/fifo-hook.wasm"
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -I"$work" \
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/fifo-kernel-cwd.c" \
+  -o "$work/fifo-kernel-cwd.wasm"
 if [[ -n "${WASMTIME:-}" ]]; then
   fifo_wasmtime=()
   if [[ "$target" == *-threads ]]; then
@@ -334,6 +411,12 @@ if [[ -n "${WASMTIME:-}" ]]; then
   done
   if [[ -n "$(ls -A "$work/fifo")" ]]; then
     echo "FAIL: the FIFO guests created entries without a host hook" >&2
+    exit 1
+  fi
+  if ! "$WASMTIME" run "${fifo_wasmtime[@]}" --dir "$work/fifo::/" "$work/fifo-kernel-cwd.wasm" \
+    > "$work/fifo-kernel-cwd.out" 2>&1; then
+    echo "FAIL: the fifo-kernel-cwd guest failed under Wasmtime:" >&2
+    cat "$work/fifo-kernel-cwd.out" >&2
     exit 1
   fi
 fi

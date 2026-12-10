@@ -90,6 +90,8 @@ int fchmod(int, mode_t);
 int fchmodat(int, const char *, mode_t, int);
 mode_t umask(mode_t);
 int mkdir(const char *, mode_t);
+/* Waffle's profile provides mkfifo, mkfifoat, mknod and mknodat (FIFOs only)
+   over runtime_fs.path_mkfifo; a plain link fails with ENOSYS. */
 int mkfifo(const char *, mode_t);
 int mkdirat(int, const char *, mode_t);
 int mkfifoat(int, const char *, mode_t);

@@ -80,7 +80,5 @@ int __waffle_nocwd_openat_mode(int dirfd, const char *path, int oflag,
                                mode_t mode);
 int __waffle_nocwd_mkdirat_mode(int dirfd, const char *path, mode_t mode);
 int __waffle_nocwd_mkfifoat(int dirfd, const char *path, mode_t mode);
-// 0 when mknod's mode names a FIFO, else the errno mknod fails with.
-int __waffle_mknod_type_error(mode_t mode);
 
 #endif

@@ -252,16 +252,6 @@ int mkfifo(const char *path, mode_t mode) {
   return __waffle_nocwd_mkfifoat(dirfd, relative_path, mode);
 }
 
-int mknod(const char *path, mode_t mode, dev_t dev) {
-  (void)dev;
-  int error = __waffle_mknod_type_error(mode);
-  if (error != 0) {
-    errno = error;
-    return -1;
-  }
-  return mkfifo(path, mode & ~S_IFMT);
-}
-
 DIR *opendir(const char *dirname) {
   char *relative_path;
   int dirfd = find_relpath(dirname, &relative_path);
