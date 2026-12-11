@@ -113,22 +113,25 @@ struct dirent *readdir(DIR *dirp) {
     off_t d_ino = entry.d_ino;
     unsigned char d_type = filetype_to_d_type(entry.d_type);
     if ((d_ino == 0 || d_type == DT_UNKNOWN) && strcmp(dirent->d_name, "..") != 0) {
+      int saved_errno = errno;
       struct stat statbuf;
-      if (fstatat(dirp->fd, dirent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) != 0) {
-	if (errno == ENOENT) {
-	  // The file disappeared before we could read it, so skip it.
-	  dirp->buffer_processed += entry_size;
-	  continue;
-	}
-        return NULL;
+      if (fstatat(dirp->fd, dirent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) == 0) {
+        // Fill in the inode, and the type too, in case someone raced with us
+        // and replaced the object with this name with another of a different
+        // type.
+        d_ino = statbuf.st_ino;
+        d_type = __wasilibc_iftodt(statbuf.st_mode & S_IFMT);
+      } else if (d_ino == 0) {
+        if (errno != ENOENT)
+          return NULL;
+        // The file disappeared before we could read it, so skip it.
+        errno = saved_errno;
+        dirp->buffer_processed += entry_size;
+        continue;
       }
-
-      // Fill in the inode.
-      d_ino = statbuf.st_ino;
-
-      // In case someone raced with us and replaced the object with this name
-      // with another of a different type, update the type too.
-      d_type = __wasilibc_iftodt(statbuf.st_mode & S_IFMT);
+      // The type is advisory: when the probe fails, an entry the host gave an
+      // inode number is still returned, as DT_UNKNOWN, and errno is unchanged.
+      errno = saved_errno;
     }
     dirent->d_ino = d_ino;
     dirent->d_type = d_type;
