@@ -2,7 +2,11 @@
 #ifdef __wasilibc_unmodified_upstream // Implement uname with placeholders
 #include "syscall.h"
 #else
+#include <errno.h>
 #include <string.h>
+
+// Plain Preview 1 keeps the upstream release without importing runtime_fs.
+extern int __waffle_uname_release_hook(char *buf, unsigned capacity) __attribute__((__weak__));
 #endif
 
 int uname(struct utsname *uts)
@@ -10,10 +14,16 @@ int uname(struct utsname *uts)
 #ifdef __wasilibc_unmodified_upstream // Implement uname with placeholders
 	return syscall(SYS_uname, uts);
 #else
-	// Just fill in the fields with placeholder values.
+	int err = ENOSYS;
+	if (__waffle_uname_release_hook)
+		err = __waffle_uname_release_hook(uts->release, sizeof uts->release);
+	if (err && err != ENOSYS) {
+		errno = err;
+		return -1;
+	}
+	if (err == ENOSYS) strcpy(uts->release, "0.0.0");
 	strcpy(uts->sysname, "wasi");
 	strcpy(uts->nodename, "(none)");
-	strcpy(uts->release, "0.0.0");
 	strcpy(uts->version, "0.0.0");
 #if defined(__wasm32__)
 	strcpy(uts->machine, "wasm32");

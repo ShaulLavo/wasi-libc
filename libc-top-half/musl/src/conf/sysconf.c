@@ -11,6 +11,9 @@
 #ifdef __wasilibc_unmodified_upstream
 #include <sys/auxv.h>
 #include "syscall.h"
+#else
+// Only waffle-command-cwd.o supplies the hook. Plain Preview 1 has no CPU query.
+extern int __waffle_nprocessors_hook(unsigned *count) __attribute__((__weak__));
 #endif
 #include "libc.h"
 
@@ -265,8 +268,13 @@ long sysconf(int name)
 			for (; set[i]; set[i]&=set[i]-1, cnt++);
 		return cnt;
 #else
-		// WASI has no way to query the processor count
-		return 1;
+		if (!__waffle_nprocessors_hook) return 1;
+		unsigned count;
+		int err = __waffle_nprocessors_hook(&count);
+		if (!err) return count;
+		if (err == ENOSYS) return 1;
+		errno = err;
+		return -1;
 #endif
 #ifdef __wasilibc_unmodified_upstream // WASI has no sysinfo
 	case JT_PHYS_PAGES & 255:
