@@ -26,10 +26,18 @@
 static_assert(DT_BLK == __WASI_FILETYPE_BLOCK_DEVICE, "Value mismatch");
 static_assert(DT_CHR == __WASI_FILETYPE_CHARACTER_DEVICE, "Value mismatch");
 static_assert(DT_DIR == __WASI_FILETYPE_DIRECTORY, "Value mismatch");
-static_assert(DT_FIFO == __WASI_FILETYPE_SOCKET_STREAM, "Value mismatch");
 static_assert(DT_LNK == __WASI_FILETYPE_SYMBOLIC_LINK, "Value mismatch");
 static_assert(DT_REG == __WASI_FILETYPE_REGULAR_FILE, "Value mismatch");
 static_assert(DT_UNKNOWN == __WASI_FILETYPE_UNKNOWN, "Value mismatch");
+
+// A Preview 1 filetype as a d_type. The two socket filetypes are DT_SOCK: SOCKET_STREAM has
+// DT_FIFO's value, and Preview 1 has no FIFO filetype, so a FIFO's entry comes as UNKNOWN and is
+// resolved with fstatat, which reports S_IFIFO when the host's extended filestat says so.
+static unsigned char filetype_to_d_type(__wasi_filetype_t filetype) {
+  if (filetype == __WASI_FILETYPE_SOCKET_DGRAM || filetype == __WASI_FILETYPE_SOCKET_STREAM)
+    return DT_SOCK;
+  return filetype;
+}
 #endif
 
 #ifdef __wasip3__
@@ -96,32 +104,34 @@ struct dirent *readdir(DIR *dirp) {
          offsetof(struct dirent, d_name) + entry.d_namlen + 1) == NULL)
       return NULL;
     struct dirent *dirent = dirp->dirent;
-    dirent->d_type = entry.d_type;
     memcpy(dirent->d_name, name, entry.d_namlen);
     dirent->d_name[entry.d_namlen] = '\0';
 
     // `fd_readdir` implementations may set the inode field to zero if the
-    // the inode number is unknown. In that case, do an `fstatat` to get the
-    // inode number.
+    // the inode number is unknown, or the type to unknown, as a FIFO's. In
+    // either case, do an `fstatat` to get the inode number and the type.
     off_t d_ino = entry.d_ino;
-    unsigned char d_type = entry.d_type;
-    if (d_ino == 0 && strcmp(dirent->d_name, "..") != 0) {
+    unsigned char d_type = filetype_to_d_type(entry.d_type);
+    if ((d_ino == 0 || d_type == DT_UNKNOWN) && strcmp(dirent->d_name, "..") != 0) {
+      int saved_errno = errno;
       struct stat statbuf;
-      if (fstatat(dirp->fd, dirent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) != 0) {
-	if (errno == ENOENT) {
-	  // The file disappeared before we could read it, so skip it.
-	  dirp->buffer_processed += entry_size;
-	  continue;
-	}
-        return NULL;
+      if (fstatat(dirp->fd, dirent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) == 0) {
+        // Fill in the inode, and the type too, in case someone raced with us
+        // and replaced the object with this name with another of a different
+        // type.
+        d_ino = statbuf.st_ino;
+        d_type = __wasilibc_iftodt(statbuf.st_mode & S_IFMT);
+      } else if (d_ino == 0) {
+        if (errno != ENOENT)
+          return NULL;
+        // The file disappeared before we could read it, so skip it.
+        errno = saved_errno;
+        dirp->buffer_processed += entry_size;
+        continue;
       }
-
-      // Fill in the inode.
-      d_ino = statbuf.st_ino;
-
-      // In case someone raced with us and replaced the object with this name
-      // with another of a different type, update the type too.
-      d_type = __wasilibc_iftodt(statbuf.st_mode & S_IFMT);
+      // The type is advisory: when the probe fails, an entry the host gave an
+      // inode number is still returned, as DT_UNKNOWN, and errno is unchanged.
+      errno = saved_errno;
     }
     dirent->d_ino = d_ino;
     dirent->d_type = d_type;

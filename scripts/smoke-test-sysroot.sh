@@ -976,6 +976,101 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2g. readdir's d_type. Preview 1 has no FIFO filetype and its SOCKET_STREAM has DT_FIFO's value,
+#     so readdir reports a socket filetype as DT_SOCK and stats an entry whose type is unknown,
+#     as a FIFO's is, taking the type from the extended filestat. An entry with a known type is
+#     never stated. The type is advisory: when the stat fails, even with ENOENT for an entry
+#     removed since it was listed, the entry still comes back, as DT_UNKNOWN, and errno is
+#     unchanged. The guest links its own stat hook, so with WASMTIME set it reads a directory with
+#     real FIFOs and a socket, which Wasmtime lists as unknown, against answers it chooses.
+cat > "$work/readdir-type.c" <<'EOF'
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <wasi/api.h>
+#include <wasi/waffle_posix.h>
+static int stated;
+__wasi_errno_t __waffle_path_filestat_get_hook(__wasi_fd_t fd, __wasi_lookupflags_t flags,
+                                               const char *path, __waffle_filestat_ext_t *out) {
+  (void)fd;
+  (void)flags;
+  stated++;
+  if (strcmp(path, "gone") == 0) return __WASI_ERRNO_NOENT;
+  if (strcmp(path, "denied") == 0) return __WASI_ERRNO_ACCES;
+  memset(out, 0, sizeof *out);
+  out->stat.ino = 9;
+  out->stat.nlink = 1;
+  out->flags = __WAFFLE_FILESTAT_EXT_MODE;
+  out->mode = 0640;
+  if (strcmp(path, "fifo") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_UNKNOWN;
+    out->flags |= __WAFFLE_FILESTAT_EXT_FIFO;
+  } else if (strcmp(path, "sock") == 0) {
+    out->stat.filetype = __WASI_FILETYPE_SOCKET_STREAM;
+  } else {
+    out->stat.filetype = __WASI_FILETYPE_REGULAR_FILE;
+  }
+  return 0;
+}
+static const char *const names[] = {"fifo", "sock", "file", "gone", "denied"};
+static const int want[] = {DT_FIFO, DT_SOCK, DT_REG, DT_UNKNOWN, DT_UNKNOWN};
+#define NAMES (sizeof names / sizeof names[0])
+int main(void) {
+  int got[NAMES] = {-1, -1, -1, -1, -1};
+  int failures = 0;
+  DIR *dir = opendir("/");
+  if (dir == NULL) {
+    puts("FAIL opendir");
+    return 1;
+  }
+  for (;;) {
+    // A failed type probe must leave errno as it was, on every entry and at the end.
+    errno = 0;
+    struct dirent *entry = readdir(dir);
+    if (errno != 0) {
+      printf("FAIL readdir set errno %d after %s\n", errno, entry ? entry->d_name : "the end");
+      failures++;
+    }
+    if (entry == NULL) break;
+    for (size_t i = 0; i < NAMES; i++)
+      if (strcmp(entry->d_name, names[i]) == 0) got[i] = entry->d_type;
+  }
+  closedir(dir);
+  for (size_t i = 0; i < NAMES; i++) {
+    if (got[i] == want[i]) continue;
+    printf("FAIL d_type %s %d, want %d\n", names[i], got[i], want[i]);
+    failures++;
+  }
+  if (stated != 4) {
+    printf("FAIL readdir stated %d entries, want the 4 of unknown type\n", stated);
+    failures++;
+  }
+  puts(failures ? "FAIL readdir type" : "ok readdir type");
+  return failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
+  -I "$repo_root/libc-bottom-half/headers/private" \
+  -Wl,--max-memory=268435456 "$work/readdir-type.c" -o "$work/readdir-type.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  readdir_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    readdir_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  readdir_root="$work/readdir-root"
+  mkdir -p "$readdir_root"
+  mkfifo "$readdir_root/fifo" "$readdir_root/gone" "$readdir_root/denied"
+  : > "$readdir_root/file"
+  (cd "$readdir_root" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("sock")')
+  if ! "$WASMTIME" run "${readdir_wasmtime[@]}" --dir "$readdir_root::/" "$work/readdir-type.wasm" \
+    > "$work/readdir-type.out" 2>&1; then
+    echo "FAIL: the readdir d_type guest failed under Wasmtime:" >&2
+    cat "$work/readdir-type.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>
