@@ -587,6 +587,10 @@ else()
   )
 endif()
 
+# These musl callers share the profile hooks declared by the bottom half.
+set_source_files_properties(musl/src/conf/sysconf.c musl/src/misc/uname.c
+  PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../libc-bottom-half/headers/private")
+
 add_object_library(top-half ${top_half_sources})
 foreach(obj top-half-shared top-half-static)
   target_link_libraries(${obj} PUBLIC musl-top-half-interface)

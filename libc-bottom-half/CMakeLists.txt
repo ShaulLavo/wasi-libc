@@ -270,11 +270,16 @@ if (WASI STREQUAL "p1")
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:crt1-command> ${crt_sysroot}/crt1-command.o
     DEPENDS crt1-command $<TARGET_OBJECTS:crt1-command>
   )
-  add_library(waffle-command-cwd OBJECT crt/waffle-command-cwd.c crt/waffle-system-info.c)
+  add_library(waffle-command-cwd OBJECT crt/waffle-command-cwd.c)
   target_link_libraries(waffle-command-cwd PRIVATE musl-top-half-interface)
   set_pic(waffle-command-cwd)
   target_compile_options(waffle-command-cwd PRIVATE -fvisibility=default -fno-lto)
   target_include_directories(waffle-command-cwd PRIVATE headers/private)
+  add_custom_command(
+    OUTPUT ${crt_sysroot}/waffle-command-cwd.o
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-command-cwd> ${crt_sysroot}/waffle-command-cwd.o
+    DEPENDS waffle-command-cwd $<TARGET_OBJECTS:waffle-command-cwd>
+  )
   add_library(waffle-process OBJECT sources/waffle-process.c)
   target_link_libraries(waffle-process PRIVATE musl-top-half-interface)
   set_pic(waffle-process)
@@ -346,14 +351,6 @@ if (WASI STREQUAL "p1")
   if (NOT IS_ABSOLUTE "${WASM_LD}" OR NOT EXISTS "${WASM_LD}")
     message(FATAL_ERROR "wasm-ld not found: ${CMAKE_C_COMPILER} reports '${WASM_LD}'")
   endif()
-  # Keep the command profile in one opt-in object. The final link can
-  # discard each unused hook and its import independently.
-  add_custom_command(
-    OUTPUT ${crt_sysroot}/waffle-command-cwd.o
-    COMMAND ${WASM_LD} -r -o ${crt_sysroot}/waffle-command-cwd.o $<TARGET_OBJECTS:waffle-command-cwd>
-    DEPENDS waffle-command-cwd $<TARGET_OBJECTS:waffle-command-cwd>
-    COMMAND_EXPAND_LISTS
-  )
   add_custom_command(
     OUTPUT ${crt_sysroot}/waffle-sockets.o
     COMMAND ${WASM_LD} -r -o ${crt_sysroot}/waffle-sockets.o

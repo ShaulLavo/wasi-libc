@@ -4,9 +4,7 @@
 #else
 #include <errno.h>
 #include <string.h>
-
-// Plain Preview 1 keeps the upstream release without importing runtime_fs.
-extern int __waffle_uname_release_hook(char *buf, unsigned capacity) __attribute__((__weak__));
+#include <wasi/waffle_posix.h>
 #endif
 
 int uname(struct utsname *uts)
@@ -14,7 +12,7 @@ int uname(struct utsname *uts)
 #ifdef __wasilibc_unmodified_upstream // Implement uname with placeholders
 	return syscall(SYS_uname, uts);
 #else
-	int err = ENOSYS;
+	__wasi_errno_t err = ENOSYS;
 	if (__waffle_uname_release_hook)
 		err = __waffle_uname_release_hook(uts->release, sizeof uts->release);
 	if (err && err != ENOSYS) {

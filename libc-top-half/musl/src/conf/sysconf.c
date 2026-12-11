@@ -12,8 +12,7 @@
 #include <sys/auxv.h>
 #include "syscall.h"
 #else
-// Only waffle-command-cwd.o supplies the hook. Plain Preview 1 has no CPU query.
-extern int __waffle_nprocessors_hook(unsigned *count) __attribute__((__weak__));
+#include <wasi/waffle_posix.h>
 #endif
 #include "libc.h"
 
@@ -269,8 +268,8 @@ long sysconf(int name)
 		return cnt;
 #else
 		if (!__waffle_nprocessors_hook) return 1;
-		unsigned count;
-		int err = __waffle_nprocessors_hook(&count);
+		uint32_t count;
+		__wasi_errno_t err = __waffle_nprocessors_hook(&count);
 		if (!err) return count;
 		if (err == ENOSYS) return 1;
 		errno = err;
