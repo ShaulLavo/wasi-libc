@@ -110,7 +110,8 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
     return -1;
   }
 
-  // Set revents fields.
+  // Set revents fields. One flag serves the whole call: a host marks every fd
+  // event or none, so a marked event says the host reports each state itself.
   bool marked = false;
   for (size_t i = 0; i < nevents; ++i) {
     const __wasi_event_t *event = &events[i];

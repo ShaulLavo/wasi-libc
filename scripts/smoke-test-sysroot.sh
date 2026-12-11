@@ -1075,8 +1075,8 @@ fi
 #     __WAFFLE_EVENTRWFLAGS_REVENTS and the descriptor's state as Linux's poll computes it, and
 #     poll reports that state masked to the requested events, keeping POLLOUT beside POLLHUP.
 #     select counts a hangup or an error as readable and an error as writable, for the sets it
-#     was asked about, as Linux's select does. An unmarked event, a stock host's, keeps
-#     Preview 1's mapping. The guest wraps __wasi_poll_oneoff to answer with the events it
+#     was asked about, as Linux's select does, on every host. In poll, an unmarked event, a
+#     stock host's, keeps Preview 1's mapping. The guest wraps __wasi_poll_oneoff to answer with the events it
 #     chooses, so it runs under any Preview 1 host.
 cat > "$work/poll-revents.c" <<'EOF'
 #include <errno.h>
@@ -1102,7 +1102,7 @@ __wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi
     __wasi_eventtype_t type = in[i].u.tag;
     if (type == __WASI_EVENTTYPE_CLOCK) continue;
     __wasi_eventrwflags_t flags = type == __WASI_EVENTTYPE_FD_READ ? read_flags : write_flags;
-    if (flags == 0) continue;
+    if (flags == 0 && answer_error == 0) continue;
     out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = answer_error, .type = type};
     out[n].fd_readwrite.flags = flags;
     n++;
@@ -1122,7 +1122,7 @@ static void expect_poll(const char *label, short events, __wasi_eventrwflags_t r
   failures++;
 }
 // select on fd 0 in the read set when `reading` and the write set when `writing`; `want` names
-// the sets that come back, 1 for read and 2 for write, or -1 for a failure.
+// the sets that come back, 1 for read and 2 for write, or -1 for a failure with EBADF.
 static void expect_select(const char *label, int reading, int writing,
                           __wasi_eventrwflags_t read, __wasi_eventrwflags_t write, int want) {
   read_flags = read;
@@ -1133,7 +1133,9 @@ static void expect_select(const char *label, int reading, int writing,
   if (reading) FD_SET(0, &readfds);
   if (writing) FD_SET(0, &writefds);
   struct timeval zero = {0, 0};
+  errno = 0;
   int got = select(1, &readfds, &writefds, NULL, &zero);
+  if (got < 0) got = errno == EBADF ? -1 : -2;
   if (got >= 0) got = (FD_ISSET(0, &readfds) ? 1 : 0) | (FD_ISSET(0, &writefds) ? 2 : 0);
   if (got == want) return;
   printf("FAIL select %s: %d, want %d\n", label, got, want);
@@ -1157,9 +1159,20 @@ int main(void) {
   expect_poll("closed", POLLIN, REVENTS | NVAL, 0, POLLNVAL);
   expect_select("closed", 1, 0, REVENTS | NVAL, 0, -1);
   answer_error = 0;
-  // An unmarked event keeps Preview 1's mapping: a hangup is readable and ends writability.
+  // An unmarked event keeps Preview 1's mapping: a hangup is readable and ends writability,
+  // EBADF is POLLNVAL, EPIPE is POLLHUP and any other errno is POLLERR.
   expect_poll("stock read", POLLIN, HANGUP, 0, POLLIN | POLLHUP);
   expect_poll("stock write", POLLOUT, 0, HANGUP, POLLHUP);
+  answer_error = __WASI_ERRNO_BADF;
+  expect_poll("stock closed", POLLIN, 0, 0, POLLNVAL);
+  expect_select("stock closed", 1, 0, 0, 0, -1);
+  answer_error = __WASI_ERRNO_PIPE;
+  expect_poll("stock broken pipe", POLLOUT, 0, 0, POLLHUP);
+  answer_error = __WASI_ERRNO_IO;
+  expect_poll("stock error", POLLIN, 0, 0, POLLERR);
+  // select counts an error as readable and writable on every host.
+  expect_select("stock error", 1, 1, 0, 0, 3);
+  answer_error = 0;
   expect_select("drained", 1, 0, REVENTS | HUP, 0, 1);
   expect_select("error", 1, 1, REVENTS | ERR, REVENTS | OUT | ERR, 3);
   // A hangup is readable only for a descriptor asked about for reading.
