@@ -38,6 +38,18 @@ typedef struct __waffle_filestat_ext {
 // Linux's may_open does, with EISDIR.
 #define __WAFFLE_OFLAGS_WRITE 32u
 
+// Waffle's poll_oneoff reports each descriptor's state as Linux's poll computes
+// it, in an fd event's eventrwflags above Preview 1's HANGUP bit. REVENTS marks
+// an event that carries the state, and the other bits are Linux's POLLIN,
+// POLLOUT, POLLERR, POLLHUP and POLLNVAL shifted left by 8. Waffle marks every
+// fd event; Preview 1 defines only bit 0, so a stock host marks none.
+#define __WAFFLE_EVENTRWFLAGS_IN ((__wasi_eventrwflags_t)0x0100)
+#define __WAFFLE_EVENTRWFLAGS_OUT ((__wasi_eventrwflags_t)0x0400)
+#define __WAFFLE_EVENTRWFLAGS_ERR ((__wasi_eventrwflags_t)0x0800)
+#define __WAFFLE_EVENTRWFLAGS_HUP ((__wasi_eventrwflags_t)0x1000)
+#define __WAFFLE_EVENTRWFLAGS_NVAL ((__wasi_eventrwflags_t)0x2000)
+#define __WAFFLE_EVENTRWFLAGS_REVENTS ((__wasi_eventrwflags_t)0x8000)
+
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
 // Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS

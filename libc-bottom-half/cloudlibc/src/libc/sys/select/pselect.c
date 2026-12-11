@@ -74,15 +74,24 @@ int pselect(int nfds, fd_set *restrict readfds, fd_set *restrict writefds,
     }
   }
 
+  // Waffle: as Linux's select does (POLLIN_SET and POLLOUT_SET in
+  // fs/select.c), a descriptor asked about for reading is readable on a
+  // hangup or an error, and one asked about for writing is writable on an
+  // error. A pipe or terminal at end of file, which poll reports as POLLHUP
+  // without POLLIN, still wakes its reader.
   FD_ZERO(readfds);
   FD_ZERO(writefds);
   FD_ZERO(errorfds);
   for (size_t i = 0; i < poll_nfds; ++i) {
     struct pollfd* pollfd = poll_fds + i;
-    if ((pollfd->revents & POLLRDNORM) != 0) {
+    short readable =
+        (pollfd->events & POLLRDNORM) != 0 ? POLLRDNORM | POLLHUP | POLLERR : 0;
+    short writable =
+        (pollfd->events & POLLWRNORM) != 0 ? POLLWRNORM | POLLERR : 0;
+    if ((pollfd->revents & readable) != 0) {
       readfds->__fds[readfds->__nfds++] = pollfd->fd;
     }
-    if ((pollfd->revents & POLLWRNORM) != 0) {
+    if ((pollfd->revents & writable) != 0) {
       writefds->__fds[writefds->__nfds++] = pollfd->fd;
     }
     if ((pollfd->revents & POLLPRI) != 0) {

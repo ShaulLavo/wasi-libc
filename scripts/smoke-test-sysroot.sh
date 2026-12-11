@@ -1071,6 +1071,119 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2h. poll and select read Waffle's poll state. Waffle marks each fd event with
+#     __WAFFLE_EVENTRWFLAGS_REVENTS and the descriptor's state as Linux's poll computes it, and
+#     poll reports that state masked to the requested events, keeping POLLOUT beside POLLHUP.
+#     select counts a hangup or an error as readable and an error as writable, for the sets it
+#     was asked about, as Linux's select does. An unmarked event, a stock host's, keeps
+#     Preview 1's mapping. The guest wraps __wasi_poll_oneoff to answer with the events it
+#     chooses, so it runs under any Preview 1 host.
+cat > "$work/poll-revents.c" <<'EOF'
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/select.h>
+#include <wasi/api.h>
+#include <wasi/waffle_posix.h>
+#define REVENTS __WAFFLE_EVENTRWFLAGS_REVENTS
+#define IN __WAFFLE_EVENTRWFLAGS_IN
+#define OUT __WAFFLE_EVENTRWFLAGS_OUT
+#define ERR __WAFFLE_EVENTRWFLAGS_ERR
+#define HUP __WAFFLE_EVENTRWFLAGS_HUP
+#define NVAL __WAFFLE_EVENTRWFLAGS_NVAL
+#define HANGUP __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP
+// The answer for each fd subscription: its flags, and its errno.
+static __wasi_eventrwflags_t read_flags, write_flags;
+static __wasi_errno_t answer_error;
+__wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi_event_t *out,
+                                         __wasi_size_t count, __wasi_size_t *ready) {
+  __wasi_size_t n = 0;
+  for (__wasi_size_t i = 0; i < count; i++) {
+    __wasi_eventtype_t type = in[i].u.tag;
+    if (type == __WASI_EVENTTYPE_CLOCK) continue;
+    __wasi_eventrwflags_t flags = type == __WASI_EVENTTYPE_FD_READ ? read_flags : write_flags;
+    if (flags == 0) continue;
+    out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = answer_error, .type = type};
+    out[n].fd_readwrite.flags = flags;
+    n++;
+  }
+  *ready = n;
+  return 0;
+}
+static int failures;
+static void expect_poll(const char *label, short events, __wasi_eventrwflags_t read,
+                        __wasi_eventrwflags_t write, short want) {
+  read_flags = read;
+  write_flags = write;
+  struct pollfd entry = {.fd = 0, .events = events};
+  int got = poll(&entry, 1, 0);
+  if (got == (want != 0) && entry.revents == want) return;
+  printf("FAIL poll %s: %d revents 0x%x, want 0x%x\n", label, got, entry.revents, want);
+  failures++;
+}
+// select on fd 0 in the read set when `reading` and the write set when `writing`; `want` names
+// the sets that come back, 1 for read and 2 for write, or -1 for a failure.
+static void expect_select(const char *label, int reading, int writing,
+                          __wasi_eventrwflags_t read, __wasi_eventrwflags_t write, int want) {
+  read_flags = read;
+  write_flags = write;
+  fd_set readfds, writefds;
+  FD_ZERO(&readfds);
+  FD_ZERO(&writefds);
+  if (reading) FD_SET(0, &readfds);
+  if (writing) FD_SET(0, &writefds);
+  struct timeval zero = {0, 0};
+  int got = select(1, &readfds, &writefds, NULL, &zero);
+  if (got >= 0) got = (FD_ISSET(0, &readfds) ? 1 : 0) | (FD_ISSET(0, &writefds) ? 2 : 0);
+  if (got == want) return;
+  printf("FAIL select %s: %d, want %d\n", label, got, want);
+  failures++;
+}
+int main(void) {
+  // A drained pipe, or a pseudoterminal master whose slave left: POLLHUP alone.
+  expect_poll("drained", POLLIN, REVENTS | HUP | HANGUP, 0, POLLHUP);
+  expect_poll("bytes left", POLLIN, REVENTS | IN | HUP | HANGUP, 0, POLLIN | POLLHUP);
+  // A master whose slave left stays writable.
+  expect_poll("writable hangup", POLLIN | POLLOUT, REVENTS | HUP, REVENTS | OUT | HUP,
+              POLLOUT | POLLHUP);
+  // A slave whose master left: the state names all four, and poll masks the unrequested ones.
+  expect_poll("hung-up read", POLLIN, REVENTS | IN | OUT | ERR | HUP, 0, POLLIN | POLLERR | POLLHUP);
+  expect_poll("hung-up write", POLLOUT, 0, REVENTS | IN | OUT | ERR | HUP,
+              POLLOUT | POLLERR | POLLHUP);
+  // A pipe's write end with no reader left.
+  expect_poll("no reader", POLLOUT, 0, REVENTS | OUT | ERR, POLLOUT | POLLERR);
+  // A marked event carries its own state, whatever the errno says.
+  answer_error = __WASI_ERRNO_BADF;
+  expect_poll("closed", POLLIN, REVENTS | NVAL, 0, POLLNVAL);
+  expect_select("closed", 1, 0, REVENTS | NVAL, 0, -1);
+  answer_error = 0;
+  // An unmarked event keeps Preview 1's mapping: a hangup is readable and ends writability.
+  expect_poll("stock read", POLLIN, HANGUP, 0, POLLIN | POLLHUP);
+  expect_poll("stock write", POLLOUT, 0, HANGUP, POLLHUP);
+  expect_select("drained", 1, 0, REVENTS | HUP, 0, 1);
+  expect_select("error", 1, 1, REVENTS | ERR, REVENTS | OUT | ERR, 3);
+  // A hangup is readable only for a descriptor asked about for reading.
+  expect_select("write set", 0, 1, 0, REVENTS | HUP, 0);
+  puts(failures ? "FAIL poll revents" : "ok poll revents");
+  return failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
+  -I "$repo_root/libc-bottom-half/headers/private" -Wl,--wrap=__wasi_poll_oneoff \
+  -Wl,--max-memory=268435456 "$work/poll-revents.c" -o "$work/poll-revents.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  poll_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    poll_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  if ! "$WASMTIME" run "${poll_wasmtime[@]}" "$work/poll-revents.wasm" \
+    > "$work/poll-revents.out" 2>&1; then
+    echo "FAIL: the poll revents guest failed under Wasmtime:" >&2
+    cat "$work/poll-revents.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>
