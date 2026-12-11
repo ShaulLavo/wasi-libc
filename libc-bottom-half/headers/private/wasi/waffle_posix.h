@@ -59,7 +59,8 @@ typedef struct __waffle_filestat_ext {
 // runtime_fs import; a plain link leaves them null and imports nothing new.
 // Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
 // included. For the others, ENOSYS means the host has no such support, and the
-// caller falls back to plain Preview 1.
+// caller falls back to plain Preview 1. For system information that means
+// one CPU and release "0.0.0", just as when the profile is absent.
 #ifdef __WAFFLE_PROFILE_HOOKS_DEFINED
 #define __WAFFLE_HOOK
 #else
@@ -67,6 +68,9 @@ typedef struct __waffle_filestat_ext {
 #endif
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_umask_hook(uint32_t mask, uint32_t *previous);
+__WAFFLE_HOOK extern __wasi_errno_t __waffle_nprocessors_hook(uint32_t *count);
+__WAFFLE_HOOK extern __wasi_errno_t
+__waffle_uname_release_hook(char *buf, uint32_t capacity);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_path_open_hook(
     __wasi_fd_t fd, __wasi_lookupflags_t dirflags, const char *path,
     __wasi_oflags_t oflags, __wasi_rights_t fs_rights_base,
