@@ -67,8 +67,9 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
     }
 
     // Waffle: an entry with no events requested (including one that only had
-    // POLLPRI, stripped above) still waits for POLLERR, POLLHUP and POLLNVAL,
-    // as Linux's does, through the host's subscription to its state alone.
+    // POLLPRI, stripped above, in a call that asks for more elsewhere) still
+    // waits for POLLERR, POLLHUP and POLLNVAL, as Linux's does, through the
+    // host's subscription to its state alone.
     if (!created_events && events == 0 && __waffle_poll_fd_state_hook) {
       __wasi_subscription_t *subscription = &subscriptions[nsubscriptions++];
       *subscription = (__wasi_subscription_t){

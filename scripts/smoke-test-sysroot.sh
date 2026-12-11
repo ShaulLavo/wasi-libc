@@ -1357,9 +1357,10 @@ if [[ -n "${WASMTIME:-}" ]]; then
 fi
 
 # 2j. A pollfd whose events are 0 watches the descriptor's state alone. Under the profile, poll
-#     subscribes such an entry, and one that asked only for POLLPRI, with the tag the poll hook
-#     returns, __WAFFLE_EVENTTYPE_FD_STATE, so it reports POLLERR, POLLHUP and POLLNVAL as Linux's
-#     poll does and nothing else. A plain link has no hook and skips the entry, as upstream does.
+#     subscribes such an entry, and one that asked only for POLLPRI beside entries that asked for
+#     more, with the tag the poll hook returns, __WAFFLE_EVENTTYPE_FD_STATE, so it reports POLLERR,
+#     POLLHUP and POLLNVAL as Linux's poll does and nothing else. A call whose entries all ask only
+#     for POLLPRI still fails ENOSYS. A plain link has no hook and skips the entry, as upstream does.
 #     The guest wraps __wasi_poll_oneoff to record the subscriptions and answer with the events it
 #     chooses, so it runs under any Preview 1 host.
 cat > "$work/poll-fd-state.c" <<'EOF'
@@ -1387,8 +1388,8 @@ __wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi
     __wasi_eventtype_t type = in[i].u.tag;
     if (type == __WASI_EVENTTYPE_CLOCK) continue;
     fd_subscriptions++;
-    subscribed_tag = type;
     if (in[i].u.u.fd_read.file_descriptor != 3) continue;
+    subscribed_tag = type;
     if (answer_flags == 0 && answer_error == 0) continue;
     out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = answer_error, .type = type};
     out[n].fd_readwrite.flags = answer_flags;
@@ -1422,12 +1423,19 @@ int main(void) {
   // A state the host reports is masked to the events asked for, which are none.
   expect_poll("readable", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_IN | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1,
               POLLHUP);
-  // POLLPRI is never reported, so an entry asking only for it watches the state alone.
-  expect_poll("pri", POLLPRI, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1, POLLHUP);
+  // POLLPRI is never reported, so an entry asking only for it, beside one that asks for more,
+  // watches the state alone.
+  answer_flags = REVENTS | __WAFFLE_EVENTRWFLAGS_HUP;
+  struct pollfd mixed[2] = {{.fd = 3, .events = POLLPRI}, {.fd = 4, .events = POLLIN}};
+  int got = poll(mixed, 2, 0);
+  if (got != 1 || mixed[0].revents != POLLHUP || mixed[1].revents != 0 || fd_subscriptions != 2) {
+    printf("FAIL poll pri: %d revents 0x%x 0x%x, %d subscriptions\n", got, mixed[0].revents,
+           mixed[1].revents, fd_subscriptions);
+    failures++;
+  }
   puts(failures ? "FAIL poll fd state" : "ok poll fd state");
 #else
   expect_poll("stock", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 0, 0);
-  expect_poll("stock pri", POLLPRI, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 0, 0);
   puts(failures ? "FAIL stock poll fd state" : "ok stock poll fd state");
 #endif
   return failures != 0;
