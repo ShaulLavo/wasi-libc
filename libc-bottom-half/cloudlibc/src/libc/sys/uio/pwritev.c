@@ -23,6 +23,15 @@ ssize_t pwritev(int fildes, const struct iovec *iov, int iovcnt, off_t offset) {
   __wasi_errno_t error = __wasi_fd_pwrite(
       fildes, (const __wasi_ciovec_t *)iov, iovcnt, offset, &bytes_written);
   if (error != 0) {
+    __wasi_fdstat_t fds;
+    if (error == ENOTCAPABLE && __wasi_fd_fdstat_get(fildes, &fds) == 0) {
+      // Determine why we got ENOTCAPABLE, as pwrite does: Linux fails ESPIPE
+      // for a descriptor that cannot seek before it checks for writing.
+      if ((fds.fs_rights_base & __WASI_RIGHTS_FD_SEEK) == 0)
+        error = ESPIPE;
+      else
+        error = EBADF;
+    }
     errno = error;
     return -1;
   }

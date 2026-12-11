@@ -76,7 +76,7 @@ ssize_t writev(int fildes, const struct iovec *iov, int iovcnt) {
   if (error != 0) {
     if (error == EPIPE && __waffle_fork_check_pipe_landing)
       __waffle_fork_check_pipe_landing(EPIPE);
-    errno = error;
+    errno = error == ENOTCAPABLE ? EBADF : error;
     return -1;
   }
   return bytes_written;

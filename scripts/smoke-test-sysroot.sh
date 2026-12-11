@@ -1202,8 +1202,11 @@ fi
 #     Linux, while Linux's writev returns 0 for no bytes. So writev with no bytes asks
 #     fd_fdstat_get instead: it fails EBADF for a directory or a descriptor without the write
 #     right, passes on the errno for one that is not open, and returns 0 otherwise. write of no
-#     bytes and a writev with any bytes still call fd_write. The guest wraps both calls for one
-#     scripted descriptor, so it runs under any Preview 1 host.
+#     bytes and a writev with any bytes still call fd_write. A host's ENOTCAPABLE comes back as
+#     Linux's errno: EBADF from writev, and from pwrite and pwritev ESPIPE for a descriptor that
+#     cannot seek, which Linux checks first, or EBADF for one that cannot write. The guest wraps
+#     fd_write, fd_pwrite and fd_fdstat_get for one scripted descriptor, so it runs under any
+#     Preview 1 host.
 cat > "$work/writev-empty.c" <<'EOF'
 #include <errno.h>
 #include <stdio.h>
@@ -1218,6 +1221,8 @@ static __wasi_rights_t rights;
 static int writes;
 __wasi_errno_t __real___wasi_fd_write(__wasi_fd_t, const __wasi_ciovec_t *, size_t,
                                       __wasi_size_t *);
+__wasi_errno_t __real___wasi_fd_pwrite(__wasi_fd_t, const __wasi_ciovec_t *, size_t,
+                                       __wasi_filesize_t, __wasi_size_t *);
 __wasi_errno_t __real___wasi_fd_fdstat_get(__wasi_fd_t, __wasi_fdstat_t *);
 __wasi_errno_t __wrap___wasi_fd_write(__wasi_fd_t fd, const __wasi_ciovec_t *iovs, size_t count,
                                       __wasi_size_t *written) {
@@ -1226,6 +1231,11 @@ __wasi_errno_t __wrap___wasi_fd_write(__wasi_fd_t fd, const __wasi_ciovec_t *iov
   *written = 0;
   for (size_t i = 0; i < count; i++) *written += iovs[i].buf_len;
   return write_error;
+}
+__wasi_errno_t __wrap___wasi_fd_pwrite(__wasi_fd_t fd, const __wasi_ciovec_t *iovs, size_t count,
+                                       __wasi_filesize_t offset, __wasi_size_t *written) {
+  if (fd != FD) return __real___wasi_fd_pwrite(fd, iovs, count, offset, written);
+  return __wrap___wasi_fd_write(fd, iovs, count, written);
 }
 __wasi_errno_t __wrap___wasi_fd_fdstat_get(__wasi_fd_t fd, __wasi_fdstat_t *stat) {
   if (fd != FD) return __real___wasi_fd_fdstat_get(fd, stat);
@@ -1285,12 +1295,39 @@ int main(void) {
   expect_empty("closed", -1, EBADF);
   errno = 0;
   expect("negative count", writev(FD, NULL, -1), -1, EINVAL, 0);
-  puts(failures ? "FAIL writev empty" : "ok writev empty");
+  // A host refuses a call the descriptor's rights do not allow with ENOTCAPABLE; libc reports
+  // Linux's errno. A read-only file can seek but not write; a pipe's read end can do neither.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_SEEK,
+         __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("read-only writev", writev(FD, some, 2), -1, EBADF, 1);
+  errno = 0;
+  expect("read-only pwritev", pwritev(FD, some, 2, 0), -1, EBADF, 1);
+  errno = 0;
+  expect("read-only pwrite", pwrite(FD, "x", 1, 0), -1, EBADF, 1);
+  script(0, __WASI_FILETYPE_UNKNOWN, __WASI_RIGHTS_FD_WRITE, __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("pipe pwritev", pwritev(FD, some, 2, 0), -1, ESPIPE, 1);
+  errno = 0;
+  expect("pipe pwrite", pwrite(FD, "x", 1, 0), -1, ESPIPE, 1);
+  script(0, __WASI_FILETYPE_UNKNOWN, __WASI_RIGHTS_FD_READ, __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("pipe read end pwritev", pwritev(FD, some, 2, 0), -1, ESPIPE, 1);
+  errno = 0;
+  expect("pipe read end pwrite", pwrite(FD, "x", 1, 0), -1, ESPIPE, 1);
+  // Any other errno passes through, and a writable file takes the bytes.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK,
+         __WASI_ERRNO_IO);
+  errno = 0;
+  expect("pwritev error", pwritev(FD, some, 2, 0), -1, EIO, 1);
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK, 0);
+  expect("file pwritev", pwritev(FD, some, 2, 0), 1, 0, 1);
+  puts(failures ? "FAIL writev errors" : "ok writev errors");
   return failures != 0;
 }
 EOF
 "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
-  -Wl,--wrap=__wasi_fd_write -Wl,--wrap=__wasi_fd_fdstat_get \
+  -Wl,--wrap=__wasi_fd_write -Wl,--wrap=__wasi_fd_pwrite -Wl,--wrap=__wasi_fd_fdstat_get \
   -Wl,--max-memory=268435456 "$work/writev-empty.c" -o "$work/writev-empty.wasm"
 if [[ -n "${WASMTIME:-}" ]]; then
   writev_wasmtime=()
