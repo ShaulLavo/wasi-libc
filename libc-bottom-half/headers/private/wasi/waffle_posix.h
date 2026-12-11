@@ -55,16 +55,25 @@ typedef struct __waffle_filestat_ext {
 // to 2, so a stock host refuses it with EINVAL.
 #define __WAFFLE_EVENTTYPE_FD_STATE ((__wasi_eventtype_t)3)
 
-// The Waffle profile's hooks. waffle-command-cwd.o defines each over a
-// runtime_fs import; a plain link leaves them null and imports nothing new.
-// Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
-// included. For the others, ENOSYS means the host has no such support, and the
-// caller falls back to plain Preview 1.
+// Poll and select use local profile hooks. A plain link leaves them null.
 #ifdef __WAFFLE_PROFILE_HOOKS_DEFINED
 #define __WAFFLE_HOOK
 #else
 #define __WAFFLE_HOOK __attribute__((__weak__))
 #endif
+// The profile's poll hook returns the tag of the subscription that watches a
+// descriptor's state alone, __WAFFLE_EVENTTYPE_FD_STATE. A plain link leaves
+// it null, and poll skips a pollfd whose events are 0, as upstream does.
+__WAFFLE_HOOK extern __wasi_eventtype_t __waffle_poll_fd_state_hook(void);
+// Wait for a signal when select has no possible fd event or timeout.
+// The profile calls pause() and returns its result with errno set.
+__WAFFLE_HOOK extern int __waffle_select_pause_hook(void);
+
+// The Waffle profile's hooks. waffle-command-cwd.o defines each over a
+// runtime_fs import; a plain link leaves them null and imports nothing new.
+// Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
+// included. For the others, ENOSYS means the host has no such support, and the
+// caller falls back to plain Preview 1.
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_umask_hook(uint32_t mask, uint32_t *previous);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_path_open_hook(
@@ -90,10 +99,6 @@ __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
                           __wasi_lookupflags_t flags);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode);
-// The profile's poll hook returns the tag of the subscription that watches a
-// descriptor's state alone, __WAFFLE_EVENTTYPE_FD_STATE. A plain link leaves
-// it null, and poll skips a pollfd whose events are 0, as upstream does.
-__WAFFLE_HOOK extern __wasi_eventtype_t __waffle_poll_fd_state_hook(void);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
                             __wasi_filesize_t size);

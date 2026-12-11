@@ -164,6 +164,8 @@ _Static_assert(sizeof(__waffle_filestat_ext_t) == 96, "runtime_fs extended files
 
 __wasi_eventtype_t __waffle_poll_fd_state_hook(void) { return __WAFFLE_EVENTTYPE_FD_STATE; }
 
+int __waffle_select_pause_hook(void) { return pause(); }
+
 __wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
   return (__wasi_errno_t)__waffle_runtime_fs_umask(mask, previous);
 }
