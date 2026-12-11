@@ -282,7 +282,7 @@ if [[ -n "$manifest" ]]; then
   cat > "$manifest_abs" <<EOF
 {
   "schema": "waffle-sysroot-manifest/1",
-  "repository": "ShaulLavo/wasi-libc",
+  "repository": "waffle-computer/wasi-libc",
   "tag": "${tag}",
   "commit": "${resolved_commit}",
   "upstreamRevision": "${upstream_revision}",
