@@ -5,19 +5,32 @@
 #include <wasi/api.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/file_utils.h>
+#include <wasi/waffle_posix.h>
 
 #ifndef __wasip1__
 #include <stddefer.h>
 #endif
 
 #if defined(__wasip1__)
-// Waffle: Linux's pipe_poll reports a drained pipe with no writer as POLLHUP
-// alone, while a socket or terminal at end of file stays readable. Preview 1
-// names no pipe filetype, so a pipe or FIFO is the unknown filetype.
-static bool is_pipe(int fd) {
-  __wasi_fdstat_t stat;
-  return __wasi_fd_fdstat_get(fd, &stat) == 0 &&
-         stat.fs_filetype == __WASI_FILETYPE_UNKNOWN;
+// Waffle: a marked event carries the descriptor's state as Linux's poll
+// computes it, so a drained pipe or pseudoterminal master whose peer left
+// reports POLLHUP alone, and a terminal whose master left reports POLLIN,
+// POLLOUT, POLLERR and POLLHUP. poll reports the state as it is, masked to the
+// requested events as Linux masks it. A stock host's events keep the mapping
+// below.
+static short waffle_revents(__wasi_eventrwflags_t flags, short events) {
+  short revents = 0;
+  if ((flags & __WAFFLE_EVENTRWFLAGS_IN) != 0)
+    revents |= POLLRDNORM;
+  if ((flags & __WAFFLE_EVENTRWFLAGS_OUT) != 0)
+    revents |= POLLWRNORM;
+  if ((flags & __WAFFLE_EVENTRWFLAGS_ERR) != 0)
+    revents |= POLLERR;
+  if ((flags & __WAFFLE_EVENTRWFLAGS_HUP) != 0)
+    revents |= POLLHUP;
+  if ((flags & __WAFFLE_EVENTRWFLAGS_NVAL) != 0)
+    revents |= POLLNVAL;
+  return revents & (events | POLLERR | POLLHUP | POLLNVAL);
 }
 
 static int ppoll_impl(struct pollfd *fds, size_t nfds,
@@ -97,13 +110,19 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
     return -1;
   }
 
-  // Set revents fields.
+  // Set revents fields. One flag serves the whole call: a host marks every fd
+  // event or none, so a marked event says the host reports each state itself.
+  bool marked = false;
   for (size_t i = 0; i < nevents; ++i) {
     const __wasi_event_t *event = &events[i];
     if (event->type == __WASI_EVENTTYPE_FD_READ ||
         event->type == __WASI_EVENTTYPE_FD_WRITE) {
       struct pollfd *pollfd = (struct pollfd *)(uintptr_t)event->userdata;
-      if (event->error == __WASI_ERRNO_BADF) {
+      __wasi_eventrwflags_t flags = event->fd_readwrite.flags;
+      if ((flags & __WAFFLE_EVENTRWFLAGS_REVENTS) != 0) {
+        pollfd->revents |= waffle_revents(flags, pollfd->events);
+        marked = true;
+      } else if (event->error == __WASI_ERRNO_BADF) {
         // Invalid file descriptor.
         pollfd->revents |= POLLNVAL;
       } else if (event->error == __WASI_ERRNO_PIPE) {
@@ -115,13 +134,11 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       } else {
         // Data can be read or written.
         if (event->type == __WASI_EVENTTYPE_FD_READ) {
-          bool hangup = (event->fd_readwrite.flags &
-                         __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP) != 0;
-          if (!hangup || event->fd_readwrite.nbytes != 0 ||
-              !is_pipe(pollfd->fd))
-            pollfd->revents |= POLLRDNORM;
-          if (hangup)
+          pollfd->revents |= POLLRDNORM;
+          if (event->fd_readwrite.flags &
+              __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP) {
             pollfd->revents |= POLLHUP;
+          }
         } else if (event->type == __WASI_EVENTTYPE_FD_WRITE) {
           pollfd->revents |= POLLWRNORM;
           if (event->fd_readwrite.flags &
@@ -137,8 +154,9 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
   int retval = 0;
   for (size_t i = 0; i < nfds; ++i) {
     struct pollfd *pollfd = &fds[i];
-    // POLLHUP contradicts with POLLWRNORM.
-    if ((pollfd->revents & POLLHUP) != 0)
+    // POLLHUP contradicts with POLLWRNORM, except in a state the host
+    // reported as Linux computes it.
+    if (!marked && (pollfd->revents & POLLHUP) != 0)
       pollfd->revents &= ~POLLWRNORM;
     if (pollfd->revents != 0)
       ++retval;
