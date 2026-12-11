@@ -50,7 +50,7 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_EVENTRWFLAGS_NVAL ((__wasi_eventrwflags_t)0x2000)
 #define __WAFFLE_EVENTRWFLAGS_REVENTS ((__wasi_eventrwflags_t)0x8000)
 
-// The Waffle profile's hooks. waffle-command-cwd.o defines each over a
+// The Waffle profile's hooks. waffle-fs-hooks.c defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
 // Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
 // included. For the others, ENOSYS means the host has no such support, and the
