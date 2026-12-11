@@ -213,6 +213,98 @@ if ! grep -Fxq 'IMPORT=runtime_fs.getcwd:(i32,i32,i32)->(i32)' <<< "$profile_inf
   exit 1
 fi
 
+# System information. Compile the same calls with stock libc, the real command
+# profile and recording hooks. The unused profile above must retain neither import.
+cat > "$work/system-info.c" <<'EOF'
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#ifdef RECORD_SYSTEM_INFO
+#define __WAFFLE_PROFILE_HOOKS_DEFINED
+#include <wasi/waffle_posix.h>
+
+static __wasi_errno_t failure;
+static unsigned count_calls, release_calls;
+
+__wasi_errno_t __waffle_nprocessors_hook(uint32_t *count) {
+  count_calls++;
+  if (!failure) *count = 19;
+  return failure;
+}
+
+__wasi_errno_t __waffle_uname_release_hook(char *buf, uint32_t capacity) {
+  release_calls++;
+  assert(capacity == sizeof(((struct utsname *)0)->release));
+  if (!failure) strcpy(buf, "6.12.0-probe");
+  return failure;
+}
+#endif
+
+static void check_info(long cpus, const char *release) {
+  struct utsname name;
+  assert(uname(&name) == 0);
+  assert(strcmp(name.release, release) == 0);
+  assert(strcmp(name.sysname, "wasi") == 0);
+  assert(strcmp(name.machine, "wasm32") == 0);
+  assert(sysconf(_SC_NPROCESSORS_ONLN) == cpus);
+  assert(sysconf(_SC_NPROCESSORS_CONF) == cpus);
+}
+
+int main(void) {
+#ifdef RECORD_SYSTEM_INFO
+  check_info(19, "6.12.0-probe");
+  failure = EIO;
+  struct utsname name;
+  errno = 0;
+  assert(uname(&name) == -1 && errno == EIO);
+  errno = 0;
+  assert(sysconf(_SC_NPROCESSORS_ONLN) == -1 && errno == EIO);
+  errno = 0;
+  assert(sysconf(_SC_NPROCESSORS_CONF) == -1 && errno == EIO);
+  failure = ENOSYS;
+#endif
+  check_info(1, "0.0.0");
+#ifdef RECORD_SYSTEM_INFO
+  assert(count_calls == 6 && release_calls == 3);
+#endif
+  return 0;
+}
+EOF
+system_cc=("$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror
+  -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/system-info.c")
+"${system_cc[@]}" -o "$work/system-stock.wasm"
+"${system_cc[@]}" "$libdir/waffle-process.o" -o "$work/system-profile.wasm"
+"${system_cc[@]}" -DRECORD_SYSTEM_INFO -I"$repo_root/libc-bottom-half/headers/private" \
+  -o "$work/system-hooks.wasm"
+system_stock=$(inspect_wasm "$work/system-stock.wasm")
+system_profile=$(inspect_wasm "$work/system-profile.wasm")
+if grep -E '^IMPORT=runtime_' <<< "$system_stock"; then
+  echo "FAIL: stock sysconf or uname imported a Waffle function" >&2
+  exit 1
+fi
+for signature in 'nprocessors:(i32)->(i32)' 'uname_release:(i32,i32)->(i32)'; do
+  if ! grep -Fxq "IMPORT=runtime_fs.$signature" <<< "$system_profile"; then
+    echo "FAIL: command profile lacks runtime_fs.$signature" >&2
+    exit 1
+  fi
+  if grep -Fq "IMPORT=runtime_fs.${signature%%:*}:" <<< "$profile_info"; then
+    echo "FAIL: command profile retained unused runtime_fs.$signature" >&2
+    exit 1
+  fi
+done
+if [[ -n "${WASMTIME:-}" ]]; then
+  system_flags=()
+  if [[ "$target" == *-threads ]]; then
+    system_flags+=(-W threads=y -W shared-memory=y)
+  fi
+  for guest in system-stock system-hooks; do
+    "$WASMTIME" run "${system_flags[@]}" "$work/$guest.wasm"
+  done
+fi
+
 # 2b. FIFOs. mkfifo, mkfifoat, mknod and mknodat's FIFO case call the profile's one FIFO hook over
 #     runtime_fs.path_mkfifo. mknod of type 0 or S_IFREG creates an empty regular file through
 #     openat, as on Linux; any other type fails before the hook (EPERM for a known type, EINVAL for

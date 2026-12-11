@@ -17,6 +17,12 @@ __attribute__((__visibility__("hidden"))) int (*const __waffle_chdir_link)(const
 // The Waffle profile's hooks (wasi/waffle_posix.h) over runtime_fs. See
 // docs/host-abi.md in the Waffle repository.
 
+__attribute__((import_module("runtime_fs"), import_name("nprocessors"))) extern uint32_t
+__waffle_runtime_fs_nprocessors(uint32_t *count);
+
+__attribute__((import_module("runtime_fs"), import_name("uname_release"))) extern uint32_t
+__waffle_runtime_fs_uname_release(char *buf, uint32_t capacity);
+
 __attribute__((import_module("runtime_fs"), import_name("umask"))) extern uint32_t
 __waffle_runtime_fs_umask(uint32_t mask, uint32_t *previous);
 
@@ -71,6 +77,14 @@ _Static_assert(sizeof(__waffle_filestat_ext_t) == 96, "runtime_fs extended files
 
 __wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
   return (__wasi_errno_t)__waffle_runtime_fs_umask(mask, previous);
+}
+
+__wasi_errno_t __waffle_nprocessors_hook(uint32_t *count) {
+  return (__wasi_errno_t)__waffle_runtime_fs_nprocessors(count);
+}
+
+__wasi_errno_t __waffle_uname_release_hook(char *buf, uint32_t capacity) {
+  return (__wasi_errno_t)__waffle_runtime_fs_uname_release(buf, capacity);
 }
 
 __wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirflags,
