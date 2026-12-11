@@ -49,6 +49,11 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_EVENTRWFLAGS_HUP ((__wasi_eventrwflags_t)0x1000)
 #define __WAFFLE_EVENTRWFLAGS_NVAL ((__wasi_eventrwflags_t)0x2000)
 #define __WAFFLE_EVENTRWFLAGS_REVENTS ((__wasi_eventrwflags_t)0x8000)
+// Waffle's poll_oneoff subscription to a descriptor's state alone, laid out as
+// FD_READ's: it fires only on an error, a hangup or a closed descriptor, as
+// Linux's poll watches a pollfd whose events are 0. Preview 1 defines tags 0
+// to 2, so a stock host refuses it with EINVAL.
+#define __WAFFLE_EVENTTYPE_FD_STATE ((__wasi_eventtype_t)3)
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
@@ -85,6 +90,10 @@ __waffle_path_access_hook(__wasi_fd_t fd, const char *path, uint32_t amode,
                           __wasi_lookupflags_t flags);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_mkfifo_hook(__wasi_fd_t fd, const char *path, uint32_t mode);
+// The profile's poll hook returns the tag of the subscription that watches a
+// descriptor's state alone, __WAFFLE_EVENTTYPE_FD_STATE. A plain link leaves
+// it null, and poll skips a pollfd whose events are 0, as upstream does.
+__WAFFLE_HOOK extern __wasi_eventtype_t __waffle_poll_fd_state_hook(void);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_path_truncate_hook(__wasi_fd_t fd, const char *path,
                             __wasi_filesize_t size);

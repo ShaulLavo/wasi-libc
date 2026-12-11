@@ -1356,6 +1356,108 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2j. A pollfd whose events are 0 watches the descriptor's state alone. Under the profile, poll
+#     subscribes such an entry, and one that asked only for POLLPRI, with the tag the poll hook
+#     returns, __WAFFLE_EVENTTYPE_FD_STATE, so it reports POLLERR, POLLHUP and POLLNVAL as Linux's
+#     poll does and nothing else. A plain link has no hook and skips the entry, as upstream does.
+#     The guest wraps __wasi_poll_oneoff to record the subscriptions and answer with the events it
+#     chooses, so it runs under any Preview 1 host.
+cat > "$work/poll-fd-state.c" <<'EOF'
+#include <poll.h>
+#include <stdio.h>
+#ifdef PROFILE
+#define __WAFFLE_PROFILE_HOOKS_DEFINED
+#endif
+#include <wasi/api.h>
+#include <wasi/waffle_posix.h>
+#ifdef PROFILE
+__wasi_eventtype_t __waffle_poll_fd_state_hook(void) { return __WAFFLE_EVENTTYPE_FD_STATE; }
+#endif
+#define REVENTS __WAFFLE_EVENTRWFLAGS_REVENTS
+// What the last poll subscribed for fd 3, and the flags and errno the answer carries.
+static int fd_subscriptions;
+static __wasi_eventtype_t subscribed_tag;
+static __wasi_eventrwflags_t answer_flags;
+static __wasi_errno_t answer_error;
+__wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi_event_t *out,
+                                         __wasi_size_t count, __wasi_size_t *ready) {
+  __wasi_size_t n = 0;
+  fd_subscriptions = 0;
+  for (__wasi_size_t i = 0; i < count; i++) {
+    __wasi_eventtype_t type = in[i].u.tag;
+    if (type == __WASI_EVENTTYPE_CLOCK) continue;
+    fd_subscriptions++;
+    subscribed_tag = type;
+    if (in[i].u.u.fd_read.file_descriptor != 3) continue;
+    if (answer_flags == 0 && answer_error == 0) continue;
+    out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = answer_error, .type = type};
+    out[n].fd_readwrite.flags = answer_flags;
+    n++;
+  }
+  *ready = n;
+  return 0;
+}
+static int failures;
+static void expect_poll(const char *label, short events, __wasi_eventrwflags_t flags,
+                        __wasi_errno_t error, int subscriptions, short want) {
+  answer_flags = flags;
+  answer_error = error;
+  struct pollfd entry = {.fd = 3, .events = events};
+  int got = poll(&entry, 1, 0);
+  if (got == (want != 0) && entry.revents == want && fd_subscriptions == subscriptions &&
+      (subscriptions == 0 || subscribed_tag == __WAFFLE_EVENTTYPE_FD_STATE))
+    return;
+  printf("FAIL poll %s: %d revents 0x%x, %d subscriptions with tag %d; want 0x%x and %d\n", label,
+         got, entry.revents, fd_subscriptions, subscribed_tag, want, subscriptions);
+  failures++;
+}
+int main(void) {
+#ifdef PROFILE
+  // Readable and writable with nothing wrong: the host does not fire, and poll reports nothing.
+  expect_poll("quiet", 0, 0, 0, 1, 0);
+  expect_poll("hangup", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1, POLLHUP);
+  expect_poll("reset", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_ERR | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1,
+              POLLERR | POLLHUP);
+  expect_poll("closed", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_NVAL, __WASI_ERRNO_BADF, 1, POLLNVAL);
+  // A state the host reports is masked to the events asked for, which are none.
+  expect_poll("readable", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_IN | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1,
+              POLLHUP);
+  // POLLPRI is never reported, so an entry asking only for it watches the state alone.
+  expect_poll("pri", POLLPRI, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1, POLLHUP);
+  puts(failures ? "FAIL poll fd state" : "ok poll fd state");
+#else
+  expect_poll("stock", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 0, 0);
+  expect_poll("stock pri", POLLPRI, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 0, 0);
+  puts(failures ? "FAIL stock poll fd state" : "ok stock poll fd state");
+#endif
+  return failures != 0;
+}
+EOF
+for variant in profile stock; do
+  variant_flags=()
+  if [[ "$variant" == profile ]]; then
+    variant_flags+=(-DPROFILE)
+  fi
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
+    -I "$repo_root/libc-bottom-half/headers/private" -Wl,--wrap=__wasi_poll_oneoff \
+    "${variant_flags[@]}" -Wl,--max-memory=268435456 "$work/poll-fd-state.c" \
+    -o "$work/poll-fd-state-$variant.wasm"
+done
+if [[ -n "${WASMTIME:-}" ]]; then
+  poll_state_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    poll_state_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  for variant in profile stock; do
+    if ! "$WASMTIME" run "${poll_state_wasmtime[@]}" "$work/poll-fd-state-$variant.wasm" \
+      > "$work/poll-fd-state-$variant.out" 2>&1; then
+      echo "FAIL: the $variant poll fd state guest failed under Wasmtime:" >&2
+      cat "$work/poll-fd-state-$variant.out" >&2
+      exit 1
+    fi
+  done
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

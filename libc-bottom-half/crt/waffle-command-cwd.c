@@ -162,6 +162,8 @@ __waffle_runtime_fs_getcwd(char *buf, uint32_t capacity, uint32_t *used);
 
 _Static_assert(sizeof(__waffle_filestat_ext_t) == 96, "runtime_fs extended filestat is 96 bytes");
 
+__wasi_eventtype_t __waffle_poll_fd_state_hook(void) { return __WAFFLE_EVENTTYPE_FD_STATE; }
+
 __wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
   return (__wasi_errno_t)__waffle_runtime_fs_umask(mask, previous);
 }

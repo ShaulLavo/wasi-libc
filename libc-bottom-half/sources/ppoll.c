@@ -66,6 +66,19 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       created_events = true;
     }
 
+    // Waffle: an entry with no events requested (including one that only had
+    // POLLPRI, stripped above) still waits for POLLERR, POLLHUP and POLLNVAL,
+    // as Linux's does, through the host's subscription to its state alone.
+    if (!created_events && events == 0 && __waffle_poll_fd_state_hook) {
+      __wasi_subscription_t *subscription = &subscriptions[nsubscriptions++];
+      *subscription = (__wasi_subscription_t){
+          .userdata = (uintptr_t)pollfd,
+          .u.tag = __waffle_poll_fd_state_hook(),
+          .u.u.fd_read.file_descriptor = pollfd->fd,
+      };
+      created_events = true;
+    }
+
     // As entries are decomposed into separate read/write subscriptions,
     // we cannot detect POLLERR, POLLHUP and POLLNVAL if POLLRDNORM and
     // POLLWRNORM are not specified. Disallow this for now.
@@ -116,7 +129,8 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
   for (size_t i = 0; i < nevents; ++i) {
     const __wasi_event_t *event = &events[i];
     if (event->type == __WASI_EVENTTYPE_FD_READ ||
-        event->type == __WASI_EVENTTYPE_FD_WRITE) {
+        event->type == __WASI_EVENTTYPE_FD_WRITE ||
+        event->type == __WAFFLE_EVENTTYPE_FD_STATE) {
       struct pollfd *pollfd = (struct pollfd *)(uintptr_t)event->userdata;
       __wasi_eventrwflags_t flags = event->fd_readwrite.flags;
       if ((flags & __WAFFLE_EVENTRWFLAGS_REVENTS) != 0) {
