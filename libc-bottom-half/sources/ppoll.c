@@ -66,26 +66,22 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       created_events = true;
     }
 
-    // Waffle: an entry with no events requested (including one that only had
-    // POLLPRI, stripped above, in a call that asks for more elsewhere) still
-    // waits for POLLERR, POLLHUP and POLLNVAL, as Linux's does, through the
-    // host's subscription to its state alone.
-    if (!created_events && events == 0 && __waffle_poll_fd_state_hook) {
-      __wasi_subscription_t *subscription = &subscriptions[nsubscriptions++];
-      *subscription = (__wasi_subscription_t){
+    if (created_events)
+      continue;
+
+    // Linux reports errors and hangups even when the caller asks for
+    // neither direction. FD_STATE uses the FD_READ payload for that wait.
+    if (__waffle_poll_fd_state_hook) {
+      subscriptions[nsubscriptions++] = (__wasi_subscription_t){
           .userdata = (uintptr_t)pollfd,
           .u.tag = __waffle_poll_fd_state_hook(),
           .u.u.fd_read.file_descriptor = pollfd->fd,
       };
-      created_events = true;
+      continue;
     }
 
-    // As entries are decomposed into separate read/write subscriptions,
-    // we cannot detect POLLERR, POLLHUP and POLLNVAL if POLLRDNORM and
-    // POLLWRNORM are not specified. Disallow this for now.
-    // Ignore fd entries that have no events requested (including
-    // entries that only had POLLPRI which was stripped above).
-    if (!created_events && events != 0) {
+    // Stock Preview 1 skips empty entries and rejects unsupported masks.
+    if (events != 0) {
       errno = ENOSYS;
       return -1;
     }
@@ -619,10 +615,13 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
 #error "Unknown WASI version"
 #endif
 
-// POLLPRI (exceptional/out-of-band data) is not supported in WASI.
-// If all requested events across all fds are exclusively POLLPRI,
-// return ENOSYS. Otherwise, strip POLLPRI and proceed.
+// WASI has no out-of-band data. Only Waffle can still watch for errors
+// and hangups when every entry asks for POLLPRI alone.
 static int validate_something_not_pollpri(struct pollfd *fds, size_t nfds) {
+#if defined(__wasip1__)
+  if (__waffle_poll_fd_state_hook)
+    return 0;
+#endif
   bool has_pri_only = false;
   bool has_non_pri = false;
   for (size_t i = 0; i < nfds; ++i) {

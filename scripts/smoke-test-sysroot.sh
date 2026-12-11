@@ -1356,14 +1356,12 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
-# 2j. A pollfd whose events are 0 watches the descriptor's state alone. Under the profile, poll
-#     subscribes such an entry, and one that asked only for POLLPRI beside entries that asked for
-#     more, with the tag the poll hook returns, __WAFFLE_EVENTTYPE_FD_STATE, so it reports POLLERR,
-#     POLLHUP and POLLNVAL as Linux's poll does and nothing else. A call whose entries all ask only
-#     for POLLPRI still fails ENOSYS. A plain link has no hook and skips the entry, as upstream does.
-#     The guest wraps __wasi_poll_oneoff to record the subscriptions and answer with the events it
-#     chooses, so it runs under any Preview 1 host.
+# 2j. A Waffle pollfd without a read or write direction watches only ERR, HUP and NVAL.
+#     A plain link keeps Preview 1's handling of zero events and POLLPRI. Record the
+#     subscriptions and answer them under Wasmtime in both builds.
 cat > "$work/poll-fd-state.c" <<'EOF'
+#define _GNU_SOURCE
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #ifdef PROFILE
@@ -1376,23 +1374,35 @@ __wasi_eventtype_t __waffle_poll_fd_state_hook(void) { return __WAFFLE_EVENTTYPE
 #endif
 #define REVENTS __WAFFLE_EVENTRWFLAGS_REVENTS
 // What the last poll subscribed for fd 3, and the flags and errno the answer carries.
-static int fd_subscriptions;
+static int fd_subscriptions, clocks;
 static __wasi_eventtype_t subscribed_tag;
 static __wasi_eventrwflags_t answer_flags;
 static __wasi_errno_t answer_error;
 __wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi_event_t *out,
                                          __wasi_size_t count, __wasi_size_t *ready) {
   __wasi_size_t n = 0;
-  fd_subscriptions = 0;
+  fd_subscriptions = clocks = 0;
   for (__wasi_size_t i = 0; i < count; i++) {
     __wasi_eventtype_t type = in[i].u.tag;
-    if (type == __WASI_EVENTTYPE_CLOCK) continue;
+    if (type == __WASI_EVENTTYPE_CLOCK) {
+      clocks++;
+      out[n++] = (__wasi_event_t){.type = type};
+      continue;
+    }
     fd_subscriptions++;
-    if (in[i].u.u.fd_read.file_descriptor != 3) continue;
-    subscribed_tag = type;
-    if (answer_flags == 0 && answer_error == 0) continue;
-    out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = answer_error, .type = type};
-    out[n].fd_readwrite.flags = answer_flags;
+    __wasi_eventrwflags_t flags = answer_flags;
+    __wasi_errno_t error = 0;
+    if (in[i].u.u.fd_read.file_descriptor == 3) {
+      subscribed_tag = type;
+      error = answer_error;
+    } else if (type == __WASI_EVENTTYPE_FD_READ) {
+      flags = REVENTS | __WAFFLE_EVENTRWFLAGS_IN;
+    } else if (type == __WASI_EVENTTYPE_FD_WRITE) {
+      flags = REVENTS | __WAFFLE_EVENTRWFLAGS_OUT;
+    }
+    if (flags == 0 && error == 0) continue;
+    out[n] = (__wasi_event_t){.userdata = in[i].userdata, .error = error, .type = type};
+    out[n].fd_readwrite.flags = flags;
     n++;
   }
   *ready = n;
@@ -1401,15 +1411,18 @@ __wasi_errno_t __wrap___wasi_poll_oneoff(const __wasi_subscription_t *in, __wasi
 static int failures;
 static void expect_poll(const char *label, short events, __wasi_eventrwflags_t flags,
                         __wasi_errno_t error, int subscriptions, short want) {
+  fd_subscriptions = clocks = 0;
+  subscribed_tag = __WASI_EVENTTYPE_CLOCK;
   answer_flags = flags;
   answer_error = error;
   struct pollfd entry = {.fd = 3, .events = events};
   int got = poll(&entry, 1, 0);
-  if (got == (want != 0) && entry.revents == want && fd_subscriptions == subscriptions &&
+  if (got == (want != 0) && entry.revents == want && clocks == 1 &&
+      fd_subscriptions == subscriptions &&
       (subscriptions == 0 || subscribed_tag == __WAFFLE_EVENTTYPE_FD_STATE))
     return;
-  printf("FAIL poll %s: %d revents 0x%x, %d subscriptions with tag %d; want 0x%x and %d\n", label,
-         got, entry.revents, fd_subscriptions, subscribed_tag, want, subscriptions);
+  printf("FAIL poll %s: %d revents 0x%x, %d subscriptions with tag %d, %d clocks; want 0x%x and %d\n",
+         label, got, entry.revents, fd_subscriptions, subscribed_tag, clocks, want, subscriptions);
   failures++;
 }
 int main(void) {
@@ -1423,19 +1436,33 @@ int main(void) {
   // A state the host reports is masked to the events asked for, which are none.
   expect_poll("readable", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_IN | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1,
               POLLHUP);
-  // POLLPRI is never reported, so an entry asking only for it, beside one that asks for more,
-  // watches the state alone.
-  answer_flags = REVENTS | __WAFFLE_EVENTRWFLAGS_HUP;
-  struct pollfd mixed[2] = {{.fd = 3, .events = POLLPRI}, {.fd = 4, .events = POLLIN}};
-  int got = poll(mixed, 2, 0);
-  if (got != 1 || mixed[0].revents != POLLHUP || mixed[1].revents != 0 || fd_subscriptions != 2) {
-    printf("FAIL poll pri: %d revents 0x%x 0x%x, %d subscriptions\n", got, mixed[0].revents,
-           mixed[1].revents, fd_subscriptions);
+  expect_poll("pri quiet", POLLPRI, 0, 0, 1, 0);
+  expect_poll("pri closed", POLLPRI, REVENTS | __WAFFLE_EVENTRWFLAGS_NVAL, __WASI_ERRNO_BADF,
+              1, POLLNVAL);
+  expect_poll("output bits", POLLERR, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 1, POLLHUP);
+  // Two directions on one descriptor count once. The clock and negative fd count zero.
+  struct pollfd mixed[] = {{.fd = 3, .events = POLLPRI}, {.fd = 4, .events = POLLIN | POLLOUT},
+                           {.fd = -1, .revents = POLLNVAL}, {.fd = 3, .events = 0}};
+  struct timespec zero = {0};
+  subscribed_tag = __WASI_EVENTTYPE_CLOCK;
+  answer_flags = REVENTS | __WAFFLE_EVENTRWFLAGS_IN | __WAFFLE_EVENTRWFLAGS_HUP;
+  int got = ppoll(mixed, 4, &zero, NULL);
+  if (got != 3 || mixed[0].revents != POLLHUP || mixed[1].revents != (POLLIN | POLLOUT) ||
+      mixed[2].revents != 0 || mixed[3].revents != POLLHUP || fd_subscriptions != 4 ||
+      subscribed_tag != __WAFFLE_EVENTTYPE_FD_STATE || clocks != 1) {
+    printf("FAIL mixed ppoll: %d ready, %d fd subscriptions, %d clocks\n", got, fd_subscriptions,
+           clocks);
     failures++;
   }
   puts(failures ? "FAIL poll fd state" : "ok poll fd state");
 #else
   expect_poll("stock", 0, REVENTS | __WAFFLE_EVENTRWFLAGS_HUP, 0, 0, 0);
+  struct pollfd pri = {.fd = 3, .events = POLLPRI};
+  errno = 0;
+  if (poll(&pri, 1, 0) != -1 || errno != ENOSYS) {
+    puts("FAIL stock POLLPRI expected ENOSYS");
+    failures++;
+  }
   puts(failures ? "FAIL stock poll fd state" : "ok stock poll fd state");
 #endif
   return failures != 0;
