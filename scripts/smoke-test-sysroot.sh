@@ -1197,6 +1197,165 @@ if [[ -n "${WASMTIME:-}" ]]; then
   fi
 fi
 
+# 2i. An empty writev never reaches fd_write. Preview 1's fd_write carries both write and writev,
+#     and on a socket whose sends are shut an empty write fails EPIPE and raises SIGPIPE, as on
+#     Linux, while Linux's writev returns 0 for no bytes. So writev with no bytes asks
+#     fd_fdstat_get instead: it fails EBADF for a directory or a descriptor without the write
+#     right, passes on the errno for one that is not open, and returns 0 otherwise. write of no
+#     bytes and a writev with any bytes still call fd_write, and more than IOV_MAX iovecs fail
+#     EINVAL first, as on Linux. A host's ENOTCAPABLE comes back as Linux's errno: EBADF from
+#     writev, and from pwrite and pwritev ESPIPE for a descriptor that cannot seek, which Linux
+#     checks first, or EBADF for one that cannot write. The guest wraps
+#     fd_write, fd_pwrite and fd_fdstat_get for one scripted descriptor, so it runs under any
+#     Preview 1 host.
+cat > "$work/writev-empty.c" <<'EOF'
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#include <wasi/api.h>
+#define FD 7
+// The scripted descriptor: its fdstat answer, and the errno fd_write returns for it.
+static __wasi_errno_t stat_error, write_error;
+static __wasi_filetype_t filetype;
+static __wasi_rights_t rights;
+static int writes;
+__wasi_errno_t __real___wasi_fd_write(__wasi_fd_t, const __wasi_ciovec_t *, size_t,
+                                      __wasi_size_t *);
+__wasi_errno_t __real___wasi_fd_pwrite(__wasi_fd_t, const __wasi_ciovec_t *, size_t,
+                                       __wasi_filesize_t, __wasi_size_t *);
+__wasi_errno_t __real___wasi_fd_fdstat_get(__wasi_fd_t, __wasi_fdstat_t *);
+__wasi_errno_t __wrap___wasi_fd_write(__wasi_fd_t fd, const __wasi_ciovec_t *iovs, size_t count,
+                                      __wasi_size_t *written) {
+  if (fd != FD) return __real___wasi_fd_write(fd, iovs, count, written);
+  writes++;
+  *written = 0;
+  for (size_t i = 0; i < count; i++) *written += iovs[i].buf_len;
+  return write_error;
+}
+__wasi_errno_t __wrap___wasi_fd_pwrite(__wasi_fd_t fd, const __wasi_ciovec_t *iovs, size_t count,
+                                       __wasi_filesize_t offset, __wasi_size_t *written) {
+  if (fd != FD) return __real___wasi_fd_pwrite(fd, iovs, count, offset, written);
+  return __wrap___wasi_fd_write(fd, iovs, count, written);
+}
+__wasi_errno_t __wrap___wasi_fd_fdstat_get(__wasi_fd_t fd, __wasi_fdstat_t *stat) {
+  if (fd != FD) return __real___wasi_fd_fdstat_get(fd, stat);
+  *stat = (__wasi_fdstat_t){.fs_filetype = filetype, .fs_rights_base = rights};
+  return stat_error;
+}
+static int failures;
+// `result` is the call's return and `want` the expected one; a failure must set `want_errno`.
+// The call must have made `want_writes` fd_write calls.
+static void expect(const char *label, ssize_t result, ssize_t want, int want_errno,
+                   int want_writes) {
+  int error = errno;
+  int made = writes;
+  writes = 0;
+  if (result == want && (want >= 0 || error == want_errno) && made == want_writes) return;
+  printf("FAIL %s: %zd errno %d after %d fd_write, want %zd errno %d after %d\n", label, result,
+         error, made, want, want_errno, want_writes);
+  failures++;
+}
+static void script(__wasi_errno_t stat, __wasi_filetype_t type, __wasi_rights_t base,
+                   __wasi_errno_t write) {
+  stat_error = stat;
+  filetype = type;
+  rights = base;
+  write_error = write;
+}
+// Every empty writev shape answers `want` and `want_errno` without calling fd_write.
+static void expect_empty(const char *label, ssize_t want, int want_errno) {
+  struct iovec one = {"", 0};
+  struct iovec two[2] = {{"", 0}, {"", 0}};
+  errno = 0;
+  expect(label, writev(FD, &one, 1), want, want_errno, 0);
+  errno = 0;
+  expect(label, writev(FD, two, 2), want, want_errno, 0);
+  errno = 0;
+  expect(label, writev(FD, NULL, 0), want, want_errno, 0);
+}
+int main(void) {
+  struct iovec some[2] = {{"", 0}, {"x", 1}};
+  // A socket whose sends are shut: fd_write fails EPIPE.
+  script(0, __WASI_FILETYPE_SOCKET_STREAM, __WASI_RIGHTS_FD_WRITE, __WASI_ERRNO_PIPE);
+  expect_empty("shut socket", 0, 0);
+  errno = 0;
+  expect("shut socket write", write(FD, "", 0), -1, EPIPE, 1);
+  errno = 0;
+  expect("shut socket writev", writev(FD, some, 2), -1, EPIPE, 1);
+  // A writable file takes no bytes; bytes still go to fd_write.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE, 0);
+  expect_empty("file", 0, 0);
+  expect("file writev", writev(FD, some, 2), 1, 0, 1);
+  // Linux checks that the descriptor is open for writing before it sees an empty iovec.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_READ, 0);
+  expect_empty("read-only", -1, EBADF);
+  script(0, __WASI_FILETYPE_DIRECTORY, __WASI_RIGHTS_FD_WRITE, 0);
+  expect_empty("directory", -1, EBADF);
+  // The rights would allow the write: only fdstat's errno says the descriptor is not open.
+  script(__WASI_ERRNO_BADF, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE, 0);
+  expect_empty("closed", -1, EBADF);
+  errno = 0;
+  expect("negative count", writev(FD, NULL, -1), -1, EINVAL, 0);
+  // Linux refuses more than IOV_MAX iovecs, empty or not, and takes exactly IOV_MAX.
+  static struct iovec many[IOV_MAX + 1];
+  for (int i = 0; i <= IOV_MAX; i++) many[i] = (struct iovec){"", 0};
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE, 0);
+  errno = 0;
+  expect("IOV_MAX empty", writev(FD, many, IOV_MAX), 0, 0, 0);
+  errno = 0;
+  expect("over IOV_MAX empty", writev(FD, many, IOV_MAX + 1), -1, EINVAL, 0);
+  many[0] = (struct iovec){"x", 1};
+  errno = 0;
+  expect("over IOV_MAX", writev(FD, many, IOV_MAX + 1), -1, EINVAL, 0);
+  // A host refuses a call the descriptor's rights do not allow with ENOTCAPABLE; libc reports
+  // Linux's errno. A read-only file can seek but not write; a pipe's read end can do neither.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_SEEK,
+         __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("read-only writev", writev(FD, some, 2), -1, EBADF, 1);
+  errno = 0;
+  expect("read-only pwritev", pwritev(FD, some, 2, 0), -1, EBADF, 1);
+  errno = 0;
+  expect("read-only pwrite", pwrite(FD, "x", 1, 0), -1, EBADF, 1);
+  script(0, __WASI_FILETYPE_UNKNOWN, __WASI_RIGHTS_FD_WRITE, __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("pipe pwritev", pwritev(FD, some, 2, 0), -1, ESPIPE, 1);
+  errno = 0;
+  expect("pipe pwrite", pwrite(FD, "x", 1, 0), -1, ESPIPE, 1);
+  script(0, __WASI_FILETYPE_UNKNOWN, __WASI_RIGHTS_FD_READ, __WASI_ERRNO_NOTCAPABLE);
+  errno = 0;
+  expect("pipe read end pwritev", pwritev(FD, some, 2, 0), -1, ESPIPE, 1);
+  errno = 0;
+  expect("pipe read end pwrite", pwrite(FD, "x", 1, 0), -1, ESPIPE, 1);
+  // Any other errno passes through, and a writable file takes the bytes.
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK,
+         __WASI_ERRNO_IO);
+  errno = 0;
+  expect("pwritev error", pwritev(FD, some, 2, 0), -1, EIO, 1);
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK, 0);
+  expect("file pwritev", pwritev(FD, some, 2, 0), 1, 0, 1);
+  puts(failures ? "FAIL writev errors" : "ok writev errors");
+  return failures != 0;
+}
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror -Wl,--gc-sections \
+  -Wl,--wrap=__wasi_fd_write -Wl,--wrap=__wasi_fd_pwrite -Wl,--wrap=__wasi_fd_fdstat_get \
+  -Wl,--max-memory=268435456 "$work/writev-empty.c" -o "$work/writev-empty.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  writev_wasmtime=()
+  if [[ "$target" == *-threads ]]; then
+    writev_wasmtime+=(-W threads=y -W shared-memory=y)
+  fi
+  if ! "$WASMTIME" run "${writev_wasmtime[@]}" "$work/writev-empty.wasm" \
+    > "$work/writev-empty.out" 2>&1; then
+    echo "FAIL: the empty writev guest failed under Wasmtime:" >&2
+    cat "$work/writev-empty.out" >&2
+    exit 1
+  fi
+fi
+
 # 3. Fork-profile guest: imports runtime_proc.fork_{begin,exit,restore} and uses exnref EH tag.
 cat > "$work/fork.c" <<'EOF'
 #include <unistd.h>

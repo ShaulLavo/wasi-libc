@@ -4,8 +4,10 @@
 
 #include <sys/uio.h>
 #include <assert.h>
+#include <stdbool.h>
 #include <wasi/api.h>
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <unistd.h>
 
@@ -33,6 +35,31 @@ static_assert(sizeof(((struct iovec *)0)->iov_len) ==
               "Size mismatch");
 static_assert(sizeof(struct iovec) == sizeof(__wasi_ciovec_t),
               "Size mismatch");
+
+static bool iovecs_empty(const struct iovec *iov, int iovcnt) {
+  for (int i = 0; i < iovcnt; i++)
+    if (iov[i].iov_len != 0)
+      return false;
+  return true;
+}
+
+// Linux's writev returns 0 for no bytes once the descriptor is open for
+// writing, without reaching the file. Preview 1's fd_write also carries
+// write(), which reaches a socket's send even for no bytes, so on a socket
+// whose sends are shut an empty fd_write fails EPIPE and raises SIGPIPE. Answer
+// here instead, after the check Linux makes first.
+static ssize_t writev_nothing(int fildes) {
+  __wasi_fdstat_t fds;
+  __wasi_errno_t error = __wasi_fd_fdstat_get(fildes, &fds);
+  if (error == 0 && (fds.fs_filetype == __WASI_FILETYPE_DIRECTORY ||
+                     (fds.fs_rights_base & __WASI_RIGHTS_FD_WRITE) == 0))
+    error = EBADF;
+  if (error != 0) {
+    errno = error;
+    return -1;
+  }
+  return 0;
+}
 #endif
 
 ssize_t writev(int fildes, const struct iovec *iov, int iovcnt) {
@@ -42,13 +69,20 @@ ssize_t writev(int fildes, const struct iovec *iov, int iovcnt) {
   }
 
 #if defined(__wasip1__)
+  // Linux refuses more than IOV_MAX iovecs before it looks at their lengths.
+  if (iovcnt > IOV_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (iovecs_empty(iov, iovcnt))
+    return writev_nothing(fildes);
   size_t bytes_written = 0;
   __wasi_errno_t error = __wasi_fd_write(
       fildes, (const __wasi_ciovec_t *)iov, iovcnt, &bytes_written);
   if (error != 0) {
     if (error == EPIPE && __waffle_fork_check_pipe_landing)
       __waffle_fork_check_pipe_landing(EPIPE);
-    errno = error;
+    errno = error == ENOTCAPABLE ? EBADF : error;
     return -1;
   }
   return bytes_written;

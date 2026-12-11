@@ -30,11 +30,12 @@ ssize_t pwrite(int fildes, const void *buf, size_t nbyte, off_t offset) {
   if (error != 0) {
     __wasi_fdstat_t fds;
     if (error == ENOTCAPABLE && __wasi_fd_fdstat_get(fildes, &fds) == 0) {
-      // Determine why we got ENOTCAPABLE.
-      if ((fds.fs_rights_base & __WASI_RIGHTS_FD_WRITE) == 0)
-        error = EBADF;
-      else
+      // Determine why we got ENOTCAPABLE. Linux fails ESPIPE for a
+      // descriptor that cannot seek before it checks for writing.
+      if ((fds.fs_rights_base & __WASI_RIGHTS_FD_SEEK) == 0)
         error = ESPIPE;
+      else
+        error = EBADF;
     }
     errno = error;
     return -1;
