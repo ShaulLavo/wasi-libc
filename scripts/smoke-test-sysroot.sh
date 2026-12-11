@@ -1202,13 +1202,15 @@ fi
 #     Linux, while Linux's writev returns 0 for no bytes. So writev with no bytes asks
 #     fd_fdstat_get instead: it fails EBADF for a directory or a descriptor without the write
 #     right, passes on the errno for one that is not open, and returns 0 otherwise. write of no
-#     bytes and a writev with any bytes still call fd_write. A host's ENOTCAPABLE comes back as
-#     Linux's errno: EBADF from writev, and from pwrite and pwritev ESPIPE for a descriptor that
-#     cannot seek, which Linux checks first, or EBADF for one that cannot write. The guest wraps
+#     bytes and a writev with any bytes still call fd_write, and more than IOV_MAX iovecs fail
+#     EINVAL first, as on Linux. A host's ENOTCAPABLE comes back as Linux's errno: EBADF from
+#     writev, and from pwrite and pwritev ESPIPE for a descriptor that cannot seek, which Linux
+#     checks first, or EBADF for one that cannot write. The guest wraps
 #     fd_write, fd_pwrite and fd_fdstat_get for one scripted descriptor, so it runs under any
 #     Preview 1 host.
 cat > "$work/writev-empty.c" <<'EOF'
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -1291,10 +1293,22 @@ int main(void) {
   expect_empty("read-only", -1, EBADF);
   script(0, __WASI_FILETYPE_DIRECTORY, __WASI_RIGHTS_FD_WRITE, 0);
   expect_empty("directory", -1, EBADF);
-  script(__WASI_ERRNO_BADF, 0, 0, 0);
+  // The rights would allow the write: only fdstat's errno says the descriptor is not open.
+  script(__WASI_ERRNO_BADF, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE, 0);
   expect_empty("closed", -1, EBADF);
   errno = 0;
   expect("negative count", writev(FD, NULL, -1), -1, EINVAL, 0);
+  // Linux refuses more than IOV_MAX iovecs, empty or not, and takes exactly IOV_MAX.
+  static struct iovec many[IOV_MAX + 1];
+  for (int i = 0; i <= IOV_MAX; i++) many[i] = (struct iovec){"", 0};
+  script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_WRITE, 0);
+  errno = 0;
+  expect("IOV_MAX empty", writev(FD, many, IOV_MAX), 0, 0, 0);
+  errno = 0;
+  expect("over IOV_MAX empty", writev(FD, many, IOV_MAX + 1), -1, EINVAL, 0);
+  many[0] = (struct iovec){"x", 1};
+  errno = 0;
+  expect("over IOV_MAX", writev(FD, many, IOV_MAX + 1), -1, EINVAL, 0);
   // A host refuses a call the descriptor's rights do not allow with ENOTCAPABLE; libc reports
   // Linux's errno. A read-only file can seek but not write; a pipe's read end can do neither.
   script(0, __WASI_FILETYPE_REGULAR_FILE, __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_SEEK,

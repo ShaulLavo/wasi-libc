@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <wasi/api.h>
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <unistd.h>
 
@@ -68,6 +69,11 @@ ssize_t writev(int fildes, const struct iovec *iov, int iovcnt) {
   }
 
 #if defined(__wasip1__)
+  // Linux refuses more than IOV_MAX iovecs before it looks at their lengths.
+  if (iovcnt > IOV_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
   if (iovecs_empty(iov, iovcnt))
     return writev_nothing(fildes);
   size_t bytes_written = 0;
