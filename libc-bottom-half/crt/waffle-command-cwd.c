@@ -10,6 +10,7 @@
 // This object defines the profile hooks, so it declares them strong.
 #define __WAFFLE_PROFILE_HOOKS_DEFINED
 #include <wasi/waffle_posix.h>
+#include <wasi/waffle_open.h>
 
 __attribute__((import_module("runtime_proc"), import_name("cwd")))
 extern int32_t __waffle_runtime_proc_cwd(char *buf, uint32_t capacity);
@@ -119,13 +120,6 @@ __waffle_runtime_fs_uname_release(char *buf, uint32_t capacity);
 __attribute__((import_module("runtime_fs"), import_name("umask"))) extern uint32_t
 __waffle_runtime_fs_umask(uint32_t mask, uint32_t *previous);
 
-__attribute__((import_module("runtime_fs"), import_name("path_open_mode"))) extern uint32_t
-__waffle_runtime_fs_path_open_mode(uint32_t fd, uint32_t dirflags, const char *path,
-                                   uint32_t path_len, uint32_t oflags,
-                                   uint64_t fs_rights_base,
-                                   uint64_t fs_rights_inheriting, uint32_t fdflags,
-                                   uint32_t mode, __wasi_fd_t *opened);
-
 __attribute__((import_module("runtime_fs"),
                import_name("path_create_directory_mode"))) extern uint32_t
 __waffle_runtime_fs_path_create_directory_mode(uint32_t fd, const char *path,
@@ -180,17 +174,6 @@ __wasi_errno_t __waffle_nprocessors_hook(uint32_t *count) {
 
 __wasi_errno_t __waffle_uname_release_hook(char *buf, uint32_t capacity) {
   return (__wasi_errno_t)__waffle_runtime_fs_uname_release(buf, capacity);
-}
-
-__wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirflags,
-                                       const char *path, __wasi_oflags_t oflags,
-                                       __wasi_rights_t fs_rights_base,
-                                       __wasi_rights_t fs_rights_inheriting,
-                                       __wasi_fdflags_t fdflags, uint32_t mode,
-                                       __wasi_fd_t *opened) {
-  return (__wasi_errno_t)__waffle_runtime_fs_path_open_mode(
-      fd, dirflags, path, (uint32_t)strlen(path), oflags, fs_rights_base,
-      fs_rights_inheriting, fdflags, mode, opened);
 }
 
 __wasi_errno_t __waffle_path_create_directory_hook(__wasi_fd_t fd, const char *path,

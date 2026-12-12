@@ -174,7 +174,7 @@ cat > "$work/stock.c" <<'EOF'
 #include <fcntl.h>
 #include <unistd.h>
 int main(void) {
-  int fd = open("/hello", O_RDONLY);
+  int fd = open("/hello", O_RDONLY | O_CLOEXEC);
   if (fd >= 0) close(fd);
   puts("ok");
   return 0;
@@ -209,6 +209,31 @@ if ! printf '%s\n' "$cwd_info" | grep -qx 'IMPORT=runtime_proc.cwd:(i32,i32)->(i
   echo "FAIL: command-cwd guest missing runtime_proc.cwd import" >&2
   exit 1
 fi
+
+# Either opt-in object can supply the same open hook. Check the actual links,
+# including both orders of the strong and weak definitions. An open alone
+# must not pull in a separate descriptor flag setter.
+check_open_imports() {
+  local profile=$1 imports=$2
+  if [[ $(grep -Fc 'IMPORT=runtime_fs.path_open_mode:' <<< "$imports") != 1 ]] ||
+     grep -Fq 'IMPORT=runtime_proc.fd_cloexec:' <<< "$imports"; then
+    echo "FAIL: $profile must install O_CLOEXEC in path_open_mode" >&2
+    echo "$imports" >&2
+    exit 1
+  fi
+}
+check_open_imports cwd "$cwd_info"
+for profile in process cwd-process process-cwd; do
+  case "$profile" in
+    process) objects=("$libdir/waffle-process.o") ;;
+    cwd-process) objects=("$libdir/waffle-command-cwd.o" "$libdir/waffle-process.o") ;;
+    process-cwd) objects=("$libdir/waffle-process.o" "$libdir/waffle-command-cwd.o") ;;
+  esac
+  "$clang" --target="$target" --sysroot="$sysroot" -O2 \
+    -Wl,--gc-sections -Wl,--max-memory=268435456 "$work/stock.c" "${objects[@]}" \
+    -o "$work/open-$profile.wasm"
+  check_open_imports "$profile" "$(inspect_wasm "$work/open-$profile.wasm")"
+done
 
 # System information. Compile the same calls with stock libc, the real command
 # profile and recording hooks. The unused profile above must retain neither import.
@@ -968,8 +993,8 @@ fi
 
 # 2f. Write intent. Under the profile, an open for writing (O_WRONLY or O_RDWR) goes through the
 #     path_open_mode hook with __WAFFLE_OFLAGS_WRITE, so the host can refuse a directory with
-#     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT or
-#     O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
+#     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT, O_CLOEXEC
+#     or O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
 #     WASMTIME set it checks the oflags, mode and errno libc hands the host and returns, and that a
 #     hook's ENOSYS comes back as ENOSYS without a Preview 1 open.
 cat > "$work/open-write.c" <<'EOF'
@@ -981,6 +1006,12 @@ cat > "$work/open-write.c" <<'EOF'
 #include <wasi/api.h>
 static int failures;
 static int calls;
+static int flag_calls;
+int __waffle_fd_cloexec(int fd, int mode) {
+  (void)fd, (void)mode;
+  flag_calls++;
+  return 0;
+}
 static __wasi_fd_t seen_fd;
 static char seen_path[32];
 static __wasi_oflags_t seen_oflags;
@@ -991,7 +1022,9 @@ __wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirf
                                        __wasi_rights_t base, __wasi_rights_t inheriting,
                                        __wasi_fdflags_t fdflags, uint32_t mode,
                                        __wasi_fd_t *opened) {
-  (void)dirflags, (void)base, (void)inheriting, (void)fdflags, (void)opened;
+  (void)dirflags, (void)base, (void)inheriting, (void)fdflags;
+  if (!next_error)
+    *opened = 42;
   calls++;
   seen_fd = fd;
   strncpy(seen_path, path, sizeof seen_path - 1);
@@ -1023,7 +1056,7 @@ static void expect_plain(const char *what, int ret) {
   calls = 0;
 }
 int main(void) {
-  const __wasi_oflags_t write = 32, noctty = 16;
+  const __wasi_oflags_t write = 32, noctty = 16, cloexec = 64;
   next_error = __WASI_ERRNO_ISDIR;
   expect_hook("O_WRONLY dir", open("/w/dir", O_WRONLY), "dir", write, 0, EISDIR);
   expect_hook("O_RDWR dir", open("/w/dir", O_RDWR | O_DIRECTORY), "dir",
@@ -1036,11 +1069,21 @@ int main(void) {
               __WASI_OFLAGS_CREAT, 0600, EACCES);
   expect_hook("O_WRONLY O_NOCTTY", open("/w/f", O_WRONLY | O_NOCTTY), "f", write | noctty, 0,
               EACCES);
+  expect_hook("read cloexec", open("/w/f", O_RDONLY | O_CLOEXEC), "f", cloexec, 0, EACCES);
+  expect_hook("create cloexec", open("/w/f", O_WRONLY | O_CREAT | O_NOCTTY | O_CLOEXEC, 0640),
+              "f", write | __WASI_OFLAGS_CREAT | noctty | cloexec, 0640, EACCES);
+  next_error = 0;
+  if (open("/w/f", O_RDONLY | O_CLOEXEC) != 42 || calls != 1 ||
+      seen_oflags != cloexec || flag_calls != 0)
+    failures++;
+  calls = 0;
   expect_plain("O_RDONLY", open("/w/f", O_RDONLY));
   expect_plain("O_RDONLY O_DIRECTORY", open("/w/dir", O_RDONLY | O_DIRECTORY));
   // The host's answer is final: ENOSYS comes back as ENOSYS, and the name is never opened, so a
   // creating open leaves nothing behind.
   next_error = __WASI_ERRNO_NOSYS;
+  expect_hook("cloexec ENOSYS", open("/w/f", O_RDONLY | O_CLOEXEC), "f", cloexec, 0,
+              ENOSYS);
   expect_hook("host ENOSYS", open("/w/new", O_WRONLY | O_CREAT | O_EXCL, 0600), "new",
               write | __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, 0600, ENOSYS);
   if (access("/w/new", F_OK) == 0 || errno != ENOENT) {

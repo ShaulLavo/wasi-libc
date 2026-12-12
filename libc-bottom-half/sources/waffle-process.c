@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <wasi/waffle_fork.h>
 #include <wasi/waffle_process.h>
+#include <wasi/waffle_open.h>
 #include "../../libc-top-half/musl/src/process/fdop.h"
 
 #define RUNTIME_PROC(name)                                                     \
