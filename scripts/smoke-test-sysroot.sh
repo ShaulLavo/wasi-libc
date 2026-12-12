@@ -3008,13 +3008,15 @@ EOF
   -Wl,--max-memory=268435456 \
   -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
   "$work/fork-handlers.c" -lsetjmp -o "$work/fork-handlers.wasm"
-# The threaded registry must lock even before creation of the first peer.
+# The threaded snapshot must be atomic and free of registry locks before
+# signal deferral. Only the arena release takes the mutex unlock path.
 fork_handler_info=$(inspect_wasm "$work/fork-handlers.wasm")
 lock_idx=$(printf '%s\n' "$fork_handler_info" | sed -nE 's/^FUNC=(_+)?pthread_mutex_lock://p')
 unlock_idx=$(printf '%s\n' "$fork_handler_info" | sed -nE 's/^FUNC=(_+)?pthread_mutex_unlock://p')
 fork_pass_locks() {
   "$objdump" --disassemble-symbols="$1" "$work/fork-handlers.wasm" |
     awk -F'\t' -v lock="${lock_idx:--1}" -v unlock="${unlock_idx:--1}" '
+      $2 == "i32.atomic.load" { printf "snapshot " }
       $2 == "call" && $3 + 0 == lock { printf "lock " }
       $2 == "call" && $3 + 0 == unlock { printf "unlock " }
     '
@@ -3022,7 +3024,7 @@ fork_pass_locks() {
 fork_handler_locks="$(fork_pass_locks __fork_prepare)/$(fork_pass_locks __fork_unlock)/$(fork_pass_locks __fork_complete)"
 expected_locks="//"
 if [[ "$target" == *-threads ]]; then
-  expected_locks="lock unlock /unlock /"
+  expected_locks="snapshot /unlock /"
 fi
 if [[ "$fork_handler_locks" != "$expected_locks" ]]; then
   echo "FAIL: prepare/unlock/complete call [${fork_handler_locks}], expected [${expected_locks}]" >&2

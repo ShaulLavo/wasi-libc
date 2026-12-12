@@ -12,6 +12,7 @@ static pthread_mutex_t *registry;
 static pthread_t result;
 static void *mapping;
 static int creating, setup, reserved, released;
+static int reader_pending, writer_waited;
 static int reserve_result = -EAGAIN, resume_result;
 
 enum attempt { ALLOCATION_FAILURE, SPAWN_FAILURE, SUCCESS };
@@ -67,8 +68,24 @@ int __wrap_pthread_rwlock_unlock(pthread_rwlock_t *rw) {
     require((result != NULL) == (attempt == SUCCESS));
     require(!mapping || attempt == SUCCESS);
     released++;
+    // Leave the successful creator at its last instruction until fork waits.
+    if (attempt == SUCCESS) {
+      reader_pending = 1;
+      return 0;
+    }
   }
   return __real_pthread_rwlock_unlock(rw);
+}
+
+// The single-instance harness schedules the pending reader release at
+// the real writer's wait boundary. No host clock or concurrent Worker.
+int __wrap___timedwait(volatile int *word, int value, clockid_t clock,
+                       const struct timespec *deadline, int private_wait) {
+  require(reader_pending && !writer_waited && reserved == 1);
+  require((void *)word == (void *)gate && result != NULL);
+  reader_pending = 0;
+  writer_waited++;
+  return __real_pthread_rwlock_unlock(gate);
 }
 
 FILE **__wrap___ofl_lock(void) {
@@ -126,23 +143,28 @@ static void check_creation(enum attempt outcome) {
   creating = 0;
   require(rc == (outcome == SUCCESS ? 0 : EAGAIN));
   require(released == 1);
-  unlocked();
+  if (!reader_pending) unlocked();
+}
+
+static void create_first_peer(void) {
+  if (result) return;
+  check_creation(ALLOCATION_FAILURE);
+  require(setup == 1);
+  check_creation(SPAWN_FAILURE);
+  check_creation(SUCCESS);
 }
 
 int main(void) {
   // Prove both locks are active before the first pthread, even when need_locks is zero.
   require(fork() == -1 && errno == EAGAIN && reserved == 1);
   unlocked();
-  check_creation(ALLOCATION_FAILURE);
-  require(setup == 1);
-  check_creation(SPAWN_FAILURE);
-  check_creation(SUCCESS);
   // The writer excludes readers until resume. Both the parent unlock and
   // the child reset must leave both locks available before user callbacks.
-  require(!pthread_atfork(NULL, unlocked, unlocked));
+  require(!pthread_atfork(create_first_peer, unlocked, unlocked));
   reserve_result = 0;
   resume_result = -ENOMEM;
   require(fork() == -1 && errno == ENOMEM);
+  require(writer_waited == 1 && !reader_pending);
   resume_result = 42;
   require(fork() == resume_result);
   resume_result = 0;

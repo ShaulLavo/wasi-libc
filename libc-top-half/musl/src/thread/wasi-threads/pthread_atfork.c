@@ -18,7 +18,7 @@
  * handlers a later fork() runs, or their order:
  * - __fork_prepare snapshots the list before calling user code. A prepare
  *   handler can create the first peer or escape without stranding a lock.
- *   The threaded fork reacquires the registry lock for the arena only
+ *   The threaded fork acquires the registry lock for the arena only
  *   after prepare returns and signals are deferred;
  * - __fork_complete runs the parent or child handlers oldest first, up to
  *   and including that entry. A registration made after the prepare pass
@@ -31,9 +31,11 @@ struct __atfork_funcs {
 	struct __atfork_funcs *prev, *next;
 };
 
-static struct __atfork_funcs *funcs;
-
 #ifdef __wasm_atomics__
+/* Publish after linking both directions. Prepare must not hold a lock at
+ * an interrupt checkpoint before signal deferral. */
+static _Atomic(struct __atfork_funcs *) funcs;
+
 /* Unlike __lock, the mutex works even before libc.need_locks is set. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -47,6 +49,7 @@ void __fork_reset(void)
 	lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
 }
 #else
+static struct __atfork_funcs *funcs;
 DECLARE_STRONG_LOCK(lock, static);
 #define __fork_lock() STRONG_LOCK(lock)
 #endif
@@ -54,11 +57,10 @@ DECLARE_STRONG_LOCK(lock, static);
 const struct __atfork_funcs *__fork_prepare(void)
 {
 	struct __atfork_funcs *p, *newest;
+#ifndef __wasm_atomics__
 	__fork_lock();
-	newest = funcs;
-#ifdef __wasm_atomics__
-	__fork_unlock();
 #endif
+	newest = funcs;
 	for (p=newest; p; p=p->next)
 		if (p->prepare) p->prepare();
 	return newest;
@@ -97,7 +99,7 @@ int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(vo
 	new->prepare = prepare;
 	new->parent = parent;
 	new->child = child;
-	if (funcs) funcs->prev = new;
+	if (new->next) new->next->prev = new;
 	funcs = new;
 	__fork_unlock();
 	return 0;

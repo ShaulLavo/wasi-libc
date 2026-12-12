@@ -10,7 +10,7 @@ threaded_flags+=(-D_WAFFLE_CONTINUATION_FORK)
   "$continuation_object" -o "$work/threaded-return.wasm"
 "$clang" "${threaded_flags[@]}" "$repo_root/scripts/threaded-fork-locks.c" \
   -Wl,--wrap=pthread_rwlock_rdlock,--wrap=pthread_rwlock_wrlock,--wrap=pthread_rwlock_unlock \
-  -Wl,--wrap=__pthread_mutex_lock,--wrap=__ofl_lock,--wrap=malloc,--wrap=free \
+  -Wl,--wrap=__pthread_mutex_lock,--wrap=__ofl_lock,--wrap=__timedwait,--wrap=malloc,--wrap=free \
   "$continuation_object" -o "$work/threaded-locks.wasm"
 
 if [[ -n "${WASMTIME:-}" ]]; then
