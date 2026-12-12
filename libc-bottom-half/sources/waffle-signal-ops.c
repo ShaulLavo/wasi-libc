@@ -1,4 +1,4 @@
-// Signal mask, pending, raise, sigsuspend, pause and sentinel handlers over
+// Signal mask, pending, raise, sigsuspend and pause over
 // Waffle's runtime_proc imports.
 //
 // Kept separate from waffle-signal.c / waffle-signal-dispatch.c so programs
@@ -30,14 +30,6 @@ static void (*const __waffle_signal_ops_abort_link)(void) = __waffle_abort;
 
 static void keep_abort_linked(void) {
   (void)*(void (*const volatile *)(void))&__waffle_signal_ops_abort_link;
-}
-
-// Function pointer 1 is valid on wasm, so SIG_IGN and SIG_ERR name these
-// instead. Neither is ever called as a handler.
-void __SIG_IGN(int sig) { (void)sig; }
-void __SIG_ERR(int sig) {
-  (void)sig;
-  __builtin_trap();
 }
 
 static int fail(int result) {

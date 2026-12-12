@@ -37,6 +37,8 @@ typedef struct __waffle_filestat_ext {
 // it was opened, so this is how the host learns to refuse a directory, as
 // Linux's may_open does, with EISDIR.
 #define __WAFFLE_OFLAGS_WRITE 32u
+// Install the descriptor with FD_CLOEXEC in the same operation as open.
+#define __WAFFLE_OFLAGS_CLOEXEC 64u
 
 // Waffle's poll_oneoff reports each descriptor's state as Linux's poll computes
 // it, in an fd event's eventrwflags above Preview 1's HANGUP bit. REVENTS marks

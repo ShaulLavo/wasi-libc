@@ -174,7 +174,7 @@ cat > "$work/stock.c" <<'EOF'
 #include <fcntl.h>
 #include <unistd.h>
 int main(void) {
-  int fd = open("/hello", O_RDONLY);
+  int fd = open("/hello", O_RDONLY | O_CLOEXEC);
   if (fd >= 0) close(fd);
   puts("ok");
   return 0;
@@ -206,10 +206,13 @@ fi
   -Wl,--max-memory=268435456 "$work/stock.c" "$libdir/waffle-process.o" \
   -o "$work/profile.wasm"
 profile_info=$(inspect_wasm "$work/profile.wasm")
+# The process object selects the filesystem hooks. Open must install
+# O_CLOEXEC in the same call, even for a read-only descriptor.
 if ! grep -Fxq 'IMPORT=runtime_fs.getcwd:(i32,i32,i32)->(i32)' <<< "$profile_info" ||
-   ! grep -Fq 'IMPORT=runtime_fs.path_open_mode:' <<< "$profile_info" ||
-   grep -Fq 'IMPORT=runtime_proc.cwd:' <<< "$profile_info"; then
-  echo "FAIL: open-only command must use the filesystem cwd" >&2
+   [[ $(grep -Fc 'IMPORT=runtime_fs.path_open_mode:' <<< "$profile_info") != 1 ]] ||
+   grep -Eq '^IMPORT=runtime_proc\.(cwd|fd_cloexec):' <<< "$profile_info"; then
+  echo "FAIL: open must use the filesystem cwd and install O_CLOEXEC in path_open_mode" >&2
+  echo "$profile_info" >&2
   exit 1
 fi
 
@@ -966,8 +969,8 @@ fi
 
 # 2f. Write intent. Under the profile, an open for writing (O_WRONLY or O_RDWR) goes through the
 #     path_open_mode hook with __WAFFLE_OFLAGS_WRITE, so the host can refuse a directory with
-#     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT or
-#     O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
+#     EISDIR in the same lookup, as Linux's may_open does. A read-only open without O_CREAT, O_CLOEXEC
+#     or O_NOCTTY stays on plain Preview 1 path_open. The guest links its own recording hook, so with
 #     WASMTIME set it checks the oflags, mode and errno libc hands the host and returns, and that a
 #     hook's ENOSYS comes back as ENOSYS without a Preview 1 open.
 cat > "$work/open-write.c" <<'EOF'
@@ -979,6 +982,12 @@ cat > "$work/open-write.c" <<'EOF'
 #include <wasi/api.h>
 static int failures;
 static int calls;
+static int flag_calls;
+int __waffle_fd_cloexec(int fd, int mode) {
+  (void)fd, (void)mode;
+  flag_calls++;
+  return 0;
+}
 static __wasi_fd_t seen_fd;
 static char seen_path[32];
 static __wasi_oflags_t seen_oflags;
@@ -989,7 +998,9 @@ __wasi_errno_t __waffle_path_open_hook(__wasi_fd_t fd, __wasi_lookupflags_t dirf
                                        __wasi_rights_t base, __wasi_rights_t inheriting,
                                        __wasi_fdflags_t fdflags, uint32_t mode,
                                        __wasi_fd_t *opened) {
-  (void)dirflags, (void)base, (void)inheriting, (void)fdflags, (void)opened;
+  (void)dirflags, (void)base, (void)inheriting, (void)fdflags;
+  if (!next_error)
+    *opened = 42;
   calls++;
   seen_fd = fd;
   strncpy(seen_path, path, sizeof seen_path - 1);
@@ -1021,7 +1032,7 @@ static void expect_plain(const char *what, int ret) {
   calls = 0;
 }
 int main(void) {
-  const __wasi_oflags_t write = 32, noctty = 16;
+  const __wasi_oflags_t write = 32, noctty = 16, cloexec = 64;
   next_error = __WASI_ERRNO_ISDIR;
   expect_hook("O_WRONLY dir", open("/w/dir", O_WRONLY), "dir", write, 0, EISDIR);
   expect_hook("O_RDWR dir", open("/w/dir", O_RDWR | O_DIRECTORY), "dir",
@@ -1034,11 +1045,21 @@ int main(void) {
               __WASI_OFLAGS_CREAT, 0600, EACCES);
   expect_hook("O_WRONLY O_NOCTTY", open("/w/f", O_WRONLY | O_NOCTTY), "f", write | noctty, 0,
               EACCES);
+  expect_hook("read cloexec", open("/w/f", O_RDONLY | O_CLOEXEC), "f", cloexec, 0, EACCES);
+  expect_hook("create cloexec", open("/w/f", O_WRONLY | O_CREAT | O_NOCTTY | O_CLOEXEC, 0640),
+              "f", write | __WASI_OFLAGS_CREAT | noctty | cloexec, 0640, EACCES);
+  next_error = 0;
+  if (open("/w/f", O_RDONLY | O_CLOEXEC) != 42 || calls != 1 ||
+      seen_oflags != cloexec || flag_calls != 0)
+    failures++;
+  calls = 0;
   expect_plain("O_RDONLY", open("/w/f", O_RDONLY));
   expect_plain("O_RDONLY O_DIRECTORY", open("/w/dir", O_RDONLY | O_DIRECTORY));
   // The host's answer is final: ENOSYS comes back as ENOSYS, and the name is never opened, so a
   // creating open leaves nothing behind.
   next_error = __WASI_ERRNO_NOSYS;
+  expect_hook("cloexec ENOSYS", open("/w/f", O_RDONLY | O_CLOEXEC), "f", cloexec, 0,
+              ENOSYS);
   expect_hook("host ENOSYS", open("/w/new", O_WRONLY | O_CREAT | O_EXCL, 0600), "new",
               write | __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, 0600, ENOSYS);
   if (access("/w/new", F_OK) == 0 || errno != ENOENT) {
@@ -1711,6 +1732,25 @@ if printf '%s\n' "$fork_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):
 fi
 if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   echo "FAIL: fork-profile guest missing Wasm exception tag" >&2
+  exit 1
+fi
+
+# A language runtime may need a null handle before main, with no preopened root.
+# Linking the process profile alone must not add this import.
+cat > "$work/fill-stdio.c" <<'EOF'
+#include <unistd.h>
+int main(void) { return __waffle_fill_stdio(STDIN_FILENO); }
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--max-memory=268435456 "$work/fill-stdio.c" "$libdir/waffle-process.o" \
+  -o "$work/fill-stdio.wasm"
+fill_info=$(inspect_wasm "$work/fill-stdio.wasm")
+if ! grep -Fxq 'IMPORT=runtime_proc.fill_stdio:(i32)->(i32)' <<< "$fill_info"; then
+  echo "FAIL: process profile missing runtime_proc.fill_stdio" >&2
+  exit 1
+fi
+if grep -Fq 'IMPORT=runtime_proc.fill_stdio:' <<< "$fork_info"; then
+  echo "FAIL: process profile retained unused runtime_proc.fill_stdio" >&2
   exit 1
 fi
 
@@ -2433,6 +2473,10 @@ fi
 # search it without a pipe that could end llvm-nm early.
 libc_symbols=$("$sdk/bin/llvm-nm" "$libdir/libc.a")
 case "$libc_symbols" in
+  *__SIG_IGN*|*__SIG_ERR*)
+    echo "FAIL: libc.a still defines or references signal sentinel functions" >&2
+    exit 1
+    ;;
   *__waffle_signal_reset_abort*)
     echo "FAIL: libc.a still defines or references __waffle_signal_reset_abort" >&2
     exit 1
@@ -2458,7 +2502,11 @@ fi
 
 cat > "$work/signal-func-only.c" <<'EOF'
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
+_Static_assert((uintptr_t)SIG_DFL == 0, "SIG_DFL must be null");
+_Static_assert((uintptr_t)SIG_IGN == UINTPTR_MAX - 1, "SIG_IGN must reserve the penultimate index");
+_Static_assert((uintptr_t)SIG_ERR == UINTPTR_MAX, "SIG_ERR must reserve the last index");
 static void on_sig(int s) { (void)s; }
 int main(void) {
   signal(SIGUSR1, on_sig);
@@ -2567,6 +2615,30 @@ done
 if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):'; then
   echo "FAIL: wait/spawn guest still imported retired runtime_proc.wait/wait_pid" >&2
   exit 1
+fi
+
+# The child environment and the search path are independent spawn inputs.
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--wrap=__waffle_rp_job_of -Wl,--wrap=__waffle_rp_spawn \
+  -Wl,--max-memory=268435456 "$repo_root/scripts/spawn-path.c" \
+  "$libdir/waffle-process.o" -o "$work/spawn-path.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  "$WASMTIME" run "${wasmtime_flags[@]}" -W unknown-imports-trap=y \
+    "$work/spawn-path.wasm" > "$work/spawn-path.jsonl"
+  python3 - "$work/spawn-path.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    calls = [json.loads(line) for line in stream]
+assert [call["searchPath"] for call in calls[:4]] == [
+    "/parent", ":/other", "", "/bin:/usr/bin"
+], calls
+assert [call["executable"] for call in calls] == ["tool"] * 4 + ["./tool", "tool", "tool"], calls
+assert all("searchPath" not in call for call in calls[4:6]), calls
+assert calls[6]["searchPath"] == "/bin:/usr/bin", calls
+for call in calls:
+    assert call["env"] == {"PATH": ":/other"}, call
+    assert call["fileActions"] == [{"kind": "chdir", "path": "child"}], call
+PY
 fi
 
 # 6b. <spawn.h> defines a scheduler flag only with the calls that set it. CPython's

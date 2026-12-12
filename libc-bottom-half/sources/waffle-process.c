@@ -29,6 +29,7 @@ RUNTIME_PROC("pipe2") extern int32_t __waffle_rp_pipe2(int32_t *fds,
                                                        uint32_t flags);
 RUNTIME_PROC("fd_dup") extern int32_t
     __waffle_rp_fd_dup(uint32_t fd, uint32_t target, uint32_t flags);
+RUNTIME_PROC("fill_stdio") extern int32_t __waffle_rp_fill_stdio(int32_t fd);
 RUNTIME_PROC("fd_cloexec") extern int32_t __waffle_rp_fd_cloexec(uint32_t fd,
                                                                  int32_t mode);
 RUNTIME_PROC("process_id") extern int32_t __waffle_rp_process_id(void);
@@ -147,6 +148,14 @@ int dup2(int fd, int newfd) {
     return result < 0 ? fail(result) : newfd;
   }
   return descriptor_result(__waffle_rp_fd_dup(fd, newfd, RP_DUP_EXACT));
+}
+
+int __waffle_fill_stdio(int fd) {
+  if (fd < STDIN_FILENO || fd > STDERR_FILENO) {
+    errno = EINVAL;
+    return -1;
+  }
+  return descriptor_result(__waffle_rp_fill_stdio(fd));
 }
 
 int __waffle_fd_cloexec(int fd, int mode) {
@@ -764,10 +773,14 @@ int posix_spawn(pid_t *restrict pid, const char *restrict path,
   return err;
 }
 
-int posix_spawnp(pid_t *restrict pid, const char *restrict file,
-                 const posix_spawn_file_actions_t *file_actions,
-                 const posix_spawnattr_t *restrict attrp,
-                 char *const argv[restrict], char *const envp[restrict]) {
+static const char default_search_path[] = "/bin:/usr/bin";
+
+// Only standard posix_spawnp passes NULL here to request the caller's PATH.
+static int spawnp(pid_t *restrict pid, const char *restrict file,
+                  const posix_spawn_file_actions_t *file_actions,
+                  const posix_spawnattr_t *restrict attrp,
+                  char *const argv[restrict], char *const envp[restrict],
+                  const char *explicit_path) {
   int saved_errno = errno;
   if (!file || file[0] == '\0') {
     errno = saved_errno;
@@ -786,15 +799,32 @@ int posix_spawnp(pid_t *restrict pid, const char *restrict file,
   }
   const char *search_path = NULL;
   if (strchr(file, '/') == NULL) {
-    search_path = getenv("PATH");
+    search_path = explicit_path ? explicit_path : getenv("PATH");
     if (!search_path)
-      search_path = "/bin:/usr/bin";
+      search_path = default_search_path;
   }
   int err = spawn_with_cwd(pid, file, file_actions, attrp, argv, envp,
                            cwd ? cwd : "/", search_path);
   free(cwd);
   errno = saved_errno;
   return err;
+}
+
+int posix_spawnp(pid_t *restrict pid, const char *restrict file,
+                 const posix_spawn_file_actions_t *file_actions,
+                 const posix_spawnattr_t *restrict attrp,
+                 char *const argv[restrict], char *const envp[restrict]) {
+  return spawnp(pid, file, file_actions, attrp, argv, envp, NULL);
+}
+
+int __waffle_spawnp_with_path(pid_t *restrict pid, const char *restrict file,
+                              const posix_spawn_file_actions_t *file_actions,
+                              const posix_spawnattr_t *restrict attrp,
+                              char *const argv[restrict],
+                              char *const envp[restrict],
+                              const char *search_path) {
+  return spawnp(pid, file, file_actions, attrp, argv, envp,
+                search_path ? search_path : default_search_path);
 }
 
 int execve(const char *path, char *const argv[], char *const envp[]) {
@@ -843,7 +873,7 @@ int execvp(const char *file, char *const argv[]) {
     return execve(file, argv, environ);
   const char *path_env = getenv("PATH");
   if (!path_env)
-    path_env = "/bin:/usr/bin";
+    path_env = default_search_path;
   size_t file_len = strlen(file);
   int seen_eacces = 0;
   const char *p = path_env;

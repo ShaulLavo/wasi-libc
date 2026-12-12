@@ -1,4 +1,6 @@
 __res_state waffle-sockets.o
+__waffle_fill_stdio waffle-process.o
+__waffle_spawnp_with_path waffle-process.o
 __wasilibc_enable_futex_busywait_on_current_thread -
 __wasilibc_openat_nomode -
 __wasilibc_random -
