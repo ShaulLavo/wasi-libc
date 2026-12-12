@@ -360,20 +360,6 @@ if (WASI STREQUAL "p1")
     COMMAND_EXPAND_LISTS
   )
   set(waffle_startup_objects ${crt_sysroot}/waffle-command-cwd.o ${crt_sysroot}/waffle-process.o ${crt_sysroot}/waffle-locks.o ${crt_sysroot}/waffle-fork.o ${crt_sysroot}/waffle-continuation-fork.o ${crt_sysroot}/waffle-sockets.o)
-  # A separate link input keeps naming out of ordinary threaded process links.
-  if(TARGET_TRIPLE STREQUAL "wasm32-wasip1-threads")
-    add_library(waffle-pthread-names OBJECT
-      ../libc-top-half/musl/src/thread/wasi-threads/pthread_name_np.c)
-    target_link_libraries(waffle-pthread-names PRIVATE musl-top-half-interface)
-    set_pic(waffle-pthread-names)
-    target_compile_options(waffle-pthread-names PRIVATE -fvisibility=default -fno-lto -ffunction-sections)
-    add_custom_command(
-      OUTPUT ${crt_sysroot}/waffle-pthread-names.o
-      COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:waffle-pthread-names> ${crt_sysroot}/waffle-pthread-names.o
-      DEPENDS waffle-pthread-names $<TARGET_OBJECTS:waffle-pthread-names>
-    )
-    list(APPEND waffle_startup_objects ${crt_sysroot}/waffle-pthread-names.o)
-  endif()
 else()
   set(waffle_startup_objects)
   if (WASI STREQUAL "p2")

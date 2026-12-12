@@ -192,8 +192,8 @@ verify_and_record_outputs() {
     fi
   done
   # Optional to consumers, separate from the required outputs common to both targets.
-  if [[ "$target_triple" == *-threads && ! -f "$sysroot_dir/lib/$target_triple/waffle-pthread-names.o" ]]; then
-    echo "Missing threads profile object: waffle-pthread-names.o" >&2
+  if [[ "$target_triple" == *-threads && ! -f "$sysroot_dir/lib/$target_triple/libwaffle-pthread-names.a" ]]; then
+    echo "Missing threads profile archive: libwaffle-pthread-names.a" >&2
     exit 1
   fi
   local sig_syms
@@ -286,8 +286,8 @@ if [[ -n "$manifest" ]]; then
   mkdir -p "$(dirname "$manifest_abs")"
   names_digest=""
   if [[ "$target_triple" == *-threads ]]; then
-    names_sha=$(sha256sum "$built_sysroot/lib/$target_triple/waffle-pthread-names.o" | cut -d' ' -f1)
-    printf -v names_digest '    "waffle-pthread-names.o": "%s",\n' "$names_sha"
+    names_sha=$(sha256sum "$built_sysroot/lib/$target_triple/libwaffle-pthread-names.a" | cut -d' ' -f1)
+    printf -v names_digest '    "libwaffle-pthread-names.a": "%s",\n' "$names_sha"
   fi
   cat > "$manifest_abs" <<EOF
 {

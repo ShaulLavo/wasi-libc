@@ -1,6 +1,6 @@
-# Sourced by smoke-test-sysroot.sh. Only the additional threads object opts in.
+# Sourced by smoke-test-sysroot.sh. Only the additional threads archive opts in.
 check_pthread_names() {
-  local names="$libdir/waffle-pthread-names.o" process="$libdir/waffle-process.o"
+  local names="$libdir/libwaffle-pthread-names.a" process="$libdir/waffle-process.o"
   local src="$repo_root/scripts/pthread-names.c" out="$work/names.wasm"
   local cc=("$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror
             -Wl,--max-memory=268435456)
@@ -30,8 +30,11 @@ check_pthread_names() {
   fi
 
   # A program that never names a thread must not acquire a peer lookup or a
-  # thread launcher just because the optional object was present at link time.
+  # thread launcher just because the optional archive was present at link time.
+  "${cc[@]}" "$work/gettid.c" "$process" -o "$out"
+  cp "$out" "$work/without-names.wasm"
   "${cc[@]}" "$work/gettid.c" "$process" "$names" -o "$out"
+  cmp "$work/without-names.wasm" "$out"
   info=$(inspect_wasm "$out")
   if grep -Eq '^(IMPORT=runtime_proc.thread_id_of:|IMPORT=wasi.thread-spawn:|EXPORT=0:wasi_thread_start:)' <<< "$info"; then
     echo "FAIL: unused pthread naming or startup code retained" >&2
