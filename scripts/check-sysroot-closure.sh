@@ -57,9 +57,13 @@ for archive in "$libdir"/*.a; do
   fi
 done
 
-# waffle-fork.o needs waffle-process.o, as wasiBuildConfiguration's fork profile links them.
-for objects in waffle-command-cwd.o waffle-locks.o waffle-process.o waffle-sockets.o \
-  waffle-continuation-fork.o "waffle-process.o waffle-fork.o"; do
+# The fork and pthread naming profiles also link the process object.
+profiles=(waffle-command-cwd.o waffle-locks.o waffle-process.o waffle-sockets.o
+          waffle-continuation-fork.o "waffle-process.o waffle-fork.o")
+if [[ "$target" == *-threads ]]; then
+  profiles+=("waffle-process.o waffle-pthread-names.o")
+fi
+for objects in "${profiles[@]}"; do
   inputs=()
   for object in $objects; do
     inputs+=("$libdir/$object")

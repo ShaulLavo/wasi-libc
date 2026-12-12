@@ -95,12 +95,12 @@ pthread_attr_setscope -
 pthread_getaffinity_np -
 pthread_getattr_default_np -
 pthread_getconcurrency -
-pthread_getname_np -
+pthread_getname_np waffle-pthread-names.o
 pthread_mutexattr_getprioceiling -
 pthread_mutexattr_setprioceiling -
 pthread_setaffinity_np -
 pthread_setattr_default_np -
-pthread_setname_np -
+pthread_setname_np waffle-pthread-names.o
 putpwent -
 recvmmsg -
 remap_file_pages -
