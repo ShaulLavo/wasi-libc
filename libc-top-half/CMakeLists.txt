@@ -556,6 +556,14 @@ if (WASI STREQUAL "p1")
 endif()
 
 if (TARGET_TRIPLE MATCHES "wasip1-threads")
+  # Explicit opt-in. Archive extraction keeps the thread-list and file I/O
+  # dependencies out of programs that never call either naming function.
+  add_library(waffle-pthread-names STATIC EXCLUDE_FROM_ALL
+    musl/src/thread/wasi-threads/pthread_name_np.c)
+  target_link_libraries(waffle-pthread-names PRIVATE musl-top-half-interface)
+  target_compile_options(waffle-pthread-names PRIVATE -fvisibility=default -fno-lto -ffunction-sections)
+  sysroot_lib(waffle-pthread-names libwaffle-pthread-names.a)
+
   # pthreads functions needed for actual thread support
   list(APPEND top_half_sources
     musl/src/thread/wasi-threads/futex.c
