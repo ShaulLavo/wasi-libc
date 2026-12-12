@@ -2598,6 +2598,30 @@ if printf '%s\n' "$wait_info" | grep -Eq '^IMPORT=runtime_proc\.(wait|wait_pid):
   exit 1
 fi
 
+# The child environment and the search path are independent spawn inputs.
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--wrap=__waffle_rp_job_of -Wl,--wrap=__waffle_rp_spawn \
+  -Wl,--max-memory=268435456 "$repo_root/scripts/spawn-path.c" \
+  "$libdir/waffle-process.o" -o "$work/spawn-path.wasm"
+if [[ -n "${WASMTIME:-}" ]]; then
+  "$WASMTIME" run "${wasmtime_flags[@]}" -W unknown-imports-trap=y \
+    "$work/spawn-path.wasm" > "$work/spawn-path.jsonl"
+  python3 - "$work/spawn-path.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    calls = [json.loads(line) for line in stream]
+assert [call["searchPath"] for call in calls[:4]] == [
+    "/parent", ":/other", "", "/bin:/usr/bin"
+], calls
+assert [call["executable"] for call in calls] == ["tool"] * 4 + ["./tool", "tool", "tool"], calls
+assert all("searchPath" not in call for call in calls[4:6]), calls
+assert calls[6]["searchPath"] == "/bin:/usr/bin", calls
+for call in calls:
+    assert call["env"] == {"PATH": ":/other"}, call
+    assert call["fileActions"] == [{"kind": "chdir", "path": "child"}], call
+PY
+fi
+
 # 6b. <spawn.h> defines a scheduler flag only with the calls that set it. CPython's
 #     parse_posix_spawn_flags (Modules/posixmodule.c) calls posix_spawnattr_setschedpolicy and
 #     posix_spawnattr_setschedparam whenever POSIX_SPAWN_SETSCHEDULER is defined, and reports

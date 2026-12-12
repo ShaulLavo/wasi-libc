@@ -10,6 +10,8 @@ bash scripts/build-waffle-sysroot.sh --sysroot /path/to/new-sysroot
 
 Waffle reserves the last two wasm32 table indices for `SIG_IGN` (−2) and `SIG_ERR` (−1). `SIG_DFL` is zero. Language bindings can compare these values as unsigned pointer-sized integers. Rebuild all objects that use `<signal.h>` with the matching sysroot because the old handler symbols are gone.
 
+For a bare executable name, `posix_spawnp` searches the caller's `PATH`. To use a child's search path, link `waffle-process.o`, include `<spawn.h>` and call `__waffle_spawnp_with_path` with the same arguments plus the path value after `envp`. Pass `NULL` for an absent `PATH` to search `/bin:/usr/bin`. Empty entries search the child's working directory after file actions. A slash in the name bypasses the search. Only `envp` sets the child's environment.
+
 Sockets and name resolution are opt-in: link `lib/<target>/waffle-sockets.o` to get the socket calls and musl's resolver (`getaddrinfo`, `getnameinfo`, `gethostbyname*`, `getservbyname*`, `res_*`, `dn_*`), which reads `/etc/hosts`, `/etc/services` and `/etc/resolv.conf` and speaks DNS over UDP and TCP. A link without it gets stubs in `libc.a` for `getaddrinfo`, `getnameinfo`, `gethostbyname*`, `gethostbyaddr*` and `getservby*` that fail with `EAI_SYSTEM`/`ENOSYS` or `NO_RECOVERY`, so programs that only mention them still link. `scripts/smoke-test-sysroot.sh` checks a built sysroot; set `WASMTIME` to also run its resolver guest.
 
 `fork()` is opt-in too, and comes in two profiles that cannot be combined:
