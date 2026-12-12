@@ -4,7 +4,7 @@ check_pthread_names() {
   local src="$repo_root/scripts/pthread-names.c" out="$work/names.wasm"
   local cc=("$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror
             -Wl,--max-memory=268435456)
-  local object symbol info spec
+  local object missing info spec
   if [[ "$target" == *-threads ]]; then
     cc+=(-pthread -Wl,--shared-memory -Wl,--import-memory)
   fi
@@ -16,12 +16,11 @@ check_pthread_names() {
       echo "FAIL: $object link unexpectedly provides pthread names" >&2
       exit 1
     fi
-    for symbol in pthread_getname_np pthread_setname_np; do
-      if ! grep -Fq "undefined symbol: $symbol" "$work/link-names.err"; then
-        cat "$work/link-names.err" >&2
-        exit 1
-      fi
-    done
+    missing=$(sed -n 's/^.*undefined symbol: //p' "$work/link-names.err" | LC_ALL=C sort -u)
+    if [[ "$missing" != $'pthread_getname_np\npthread_setname_np' ]]; then
+      cat "$work/link-names.err" >&2
+      exit 1
+    fi
   done
 
   if [[ "$target" != *-threads ]]; then
