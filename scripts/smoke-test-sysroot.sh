@@ -1759,6 +1759,25 @@ if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   exit 1
 fi
 
+# GNU gettid returns the public task ID through the process profile only.
+cat > "$work/gettid.c" <<'EOF'
+#define _GNU_SOURCE
+#include <unistd.h>
+static pid_t (*const task_id)(void) = gettid;
+int main(void) { return task_id() <= 0; }
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--max-memory=268435456 "$work/gettid.c" "$libdir/waffle-process.o" -o "$work/gettid.wasm"
+task_info=$(inspect_wasm "$work/gettid.wasm")
+if ! grep -Fxq 'IMPORT=runtime_proc.thread_id:()->(i32)' <<< "$task_info"; then
+  echo "FAIL: gettid missing runtime_proc.thread_id" >&2
+  exit 1
+fi
+if grep -Fq 'IMPORT=runtime_proc.thread_id:' <<< "$fork_info"; then
+  echo "FAIL: fork retained unused runtime_proc.thread_id" >&2
+  exit 1
+fi
+
 # A language runtime may need a null handle before main, with no preopened root.
 # Linking the process profile alone must not add this import.
 cat > "$work/fill-stdio.c" <<'EOF'
