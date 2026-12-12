@@ -46,6 +46,15 @@ int posix_spawn(pid_t *__restrict, const char *__restrict, const posix_spawn_fil
 int posix_spawnp(pid_t *__restrict, const char *__restrict, const posix_spawn_file_actions_t *,
 	const posix_spawnattr_t *__restrict, char *const *__restrict, char *const *__restrict);
 
+#ifdef __wasip1__
+/* Like posix_spawnp, with an explicit PATH independent of envp. NULL selects
+ * /bin:/usr/bin. Empty entries use the child cwd after file actions. A slash
+ * in file bypasses lookup. Link waffle-process.o. */
+int __waffle_spawnp_with_path(pid_t *__restrict, const char *__restrict,
+	const posix_spawn_file_actions_t *, const posix_spawnattr_t *__restrict,
+	char *const *__restrict, char *const *__restrict, const char *search_path);
+#endif
+
 int posix_spawnattr_init(posix_spawnattr_t *);
 int posix_spawnattr_destroy(posix_spawnattr_t *);
 
