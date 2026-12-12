@@ -168,6 +168,8 @@ __waffle_runtime_fs_getcwd(char *buf, uint32_t capacity, uint32_t *used);
 
 _Static_assert(sizeof(__waffle_filestat_ext_t) == 96, "runtime_fs extended filestat is 96 bytes");
 
+__wasi_eventtype_t __waffle_poll_fd_state_hook(void) { return __WAFFLE_EVENTTYPE_FD_STATE; }
+
 __wasi_errno_t __waffle_umask_hook(uint32_t mask, uint32_t *previous) {
   return (__wasi_errno_t)__waffle_runtime_fs_umask(mask, previous);
 }
@@ -244,3 +246,8 @@ __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd) {
 __wasi_errno_t __waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used) {
   return (__wasi_errno_t)__waffle_runtime_fs_getcwd(buf, capacity, used);
 }
+
+// Keep the signal dependency after the filesystem imports. Pulling pause's
+// archive member earlier reorders runtime_proc.signal even for commands
+// that never reach select.
+int __waffle_select_pause_hook(void) { return pause(); }

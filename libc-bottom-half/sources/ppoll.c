@@ -66,12 +66,22 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       created_events = true;
     }
 
-    // As entries are decomposed into separate read/write subscriptions,
-    // we cannot detect POLLERR, POLLHUP and POLLNVAL if POLLRDNORM and
-    // POLLWRNORM are not specified. Disallow this for now.
-    // Ignore fd entries that have no events requested (including
-    // entries that only had POLLPRI which was stripped above).
-    if (!created_events && events != 0) {
+    if (created_events)
+      continue;
+
+    // Linux reports errors and hangups even when the caller asks for
+    // neither direction. FD_STATE uses the FD_READ payload for that wait.
+    if (__waffle_poll_fd_state_hook) {
+      subscriptions[nsubscriptions++] = (__wasi_subscription_t){
+          .userdata = (uintptr_t)pollfd,
+          .u.tag = __waffle_poll_fd_state_hook(),
+          .u.u.fd_read.file_descriptor = pollfd->fd,
+      };
+      continue;
+    }
+
+    // Stock Preview 1 skips empty entries and rejects unsupported masks.
+    if (events != 0) {
       errno = ENOSYS;
       return -1;
     }
@@ -116,7 +126,8 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
   for (size_t i = 0; i < nevents; ++i) {
     const __wasi_event_t *event = &events[i];
     if (event->type == __WASI_EVENTTYPE_FD_READ ||
-        event->type == __WASI_EVENTTYPE_FD_WRITE) {
+        event->type == __WASI_EVENTTYPE_FD_WRITE ||
+        event->type == __WAFFLE_EVENTTYPE_FD_STATE) {
       struct pollfd *pollfd = (struct pollfd *)(uintptr_t)event->userdata;
       __wasi_eventrwflags_t flags = event->fd_readwrite.flags;
       if ((flags & __WAFFLE_EVENTRWFLAGS_REVENTS) != 0) {
@@ -604,10 +615,13 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
 #error "Unknown WASI version"
 #endif
 
-// POLLPRI (exceptional/out-of-band data) is not supported in WASI.
-// If all requested events across all fds are exclusively POLLPRI,
-// return ENOSYS. Otherwise, strip POLLPRI and proceed.
+// WASI has no out-of-band data. Only Waffle can still watch for errors
+// and hangups when every entry asks for POLLPRI alone.
 static int validate_something_not_pollpri(struct pollfd *fds, size_t nfds) {
+#if defined(__wasip1__)
+  if (__waffle_poll_fd_state_hook)
+    return 0;
+#endif
   bool has_pri_only = false;
   bool has_non_pri = false;
   for (size_t i = 0; i < nfds; ++i) {

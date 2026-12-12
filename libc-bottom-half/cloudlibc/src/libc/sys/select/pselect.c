@@ -8,6 +8,26 @@
 #include <errno.h>
 #include <poll.h>
 
+#ifdef __wasip1__
+#include <wasi/waffle_posix.h>
+
+// The exception set is merged last, so only entries at the end can have
+// POLLPRI alone. WASI has no urgent data. Validate those fds, but leave them
+// out of ppoll: a persistent HUP or ERR cannot satisfy Linux's POLLEX_SET.
+static int remove_exception_only(const struct pollfd *fds, size_t *count) {
+  while (*count && fds[*count - 1].events == POLLPRI) {
+    __wasi_fdstat_t stat;
+    __wasi_errno_t error = __wasi_fd_fdstat_get(fds[*count - 1].fd, &stat);
+    if (error != 0) {
+      errno = error;
+      return -1;
+    }
+    *count -= 1;
+  }
+  return 0;
+}
+#endif
+
 int pselect(int nfds, fd_set *restrict readfds, fd_set *restrict writefds,
             fd_set *restrict errorfds, const struct timespec *restrict timeout,
             const sigset_t *sigmask) {
@@ -58,6 +78,17 @@ int pselect(int nfds, fd_set *restrict readfds, fd_set *restrict writefds,
       poll_fds[j].events |= sets[s].events;
     }
   }
+
+#ifdef __wasip1__
+  if (__waffle_select_pause_hook) {
+    if (remove_exception_only(poll_fds, &poll_nfds) < 0)
+      return -1;
+    // An empty poll_oneoff cannot block. Keep a NULL timeout interruptible
+    // without importing signal operations into stock Preview 1 programs.
+    if (poll_nfds == 0 && timeout == NULL)
+      return __waffle_select_pause_hook();
+  }
+#endif
 
   if (ppoll(poll_fds, poll_nfds, timeout, sigmask) < 0) {
     return -1;

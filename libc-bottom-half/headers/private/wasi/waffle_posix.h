@@ -49,6 +49,11 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_EVENTRWFLAGS_HUP ((__wasi_eventrwflags_t)0x1000)
 #define __WAFFLE_EVENTRWFLAGS_NVAL ((__wasi_eventrwflags_t)0x2000)
 #define __WAFFLE_EVENTRWFLAGS_REVENTS ((__wasi_eventrwflags_t)0x8000)
+// Waffle's poll_oneoff subscription to a descriptor's state alone, laid out as
+// FD_READ's: it fires only on an error, a hangup or a closed descriptor, as
+// Linux's poll watches a pollfd whose events are 0. Preview 1 defines tags 0
+// to 2, so a stock host refuses it with EINVAL.
+#define __WAFFLE_EVENTTYPE_FD_STATE ((__wasi_eventtype_t)3)
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
 // runtime_fs import; a plain link leaves them null and imports nothing new.
@@ -96,6 +101,12 @@ __WAFFLE_HOOK extern __wasi_errno_t __waffle_chdir_hook(const char *path);
 __WAFFLE_HOOK extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
 __WAFFLE_HOOK extern __wasi_errno_t
 __waffle_getcwd_hook(char *buf, uint32_t capacity, uint32_t *used);
+
+// These local profile hooks have no runtime_fs import. A plain link leaves
+// them null. Poll gets the FD_STATE tag and select uses pause() to wait for
+// a signal when it has neither a direction to watch nor a timeout.
+__WAFFLE_HOOK extern __wasi_eventtype_t __waffle_poll_fd_state_hook(void);
+__WAFFLE_HOOK extern int __waffle_select_pause_hook(void);
 
 extern int __waffle_userspace_cwd;
 int __waffle_kernel_cwd_active(void);
