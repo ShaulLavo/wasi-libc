@@ -321,16 +321,13 @@ int sigandset(sigset_t *, const sigset_t *, const sigset_t *);
 #endif
 #endif
 
-#ifdef __wasilibc_unmodified_upstream /* 1 is a valid function pointer on wasm */
 #define SIG_ERR  ((void (*)(int))-1)
 #define SIG_DFL  ((void (*)(int)) 0)
+#ifdef __wasilibc_unmodified_upstream
 #define SIG_IGN  ((void (*)(int)) 1)
 #else
-void __SIG_ERR(int);
-void __SIG_IGN(int);
-#define SIG_ERR  (__SIG_ERR)
-#define SIG_DFL  ((void (*)(int)) 0)
-#define SIG_IGN  (__SIG_IGN)
+/* Waffle reserves the top two table indices. Slot 1 can hold a real handler. */
+#define SIG_IGN  ((void (*)(int))-2)
 #endif
 
 #ifdef __wasilibc_unmodified_upstream /* Make sig_atomic_t 64-bit on wasm64 */

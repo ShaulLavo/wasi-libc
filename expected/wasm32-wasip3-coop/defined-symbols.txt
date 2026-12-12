@@ -9,8 +9,6 @@ _IO_putc
 _IO_putc_unlocked
 __EINVAL
 __ENOMEM
-__SIG_ERR
-__SIG_IGN
 __acquire_ptc
 __aio_close
 __asctime_r
