@@ -1716,6 +1716,25 @@ if ! printf '%s\n' "$fork_info" | grep -Eq '^TAGS=[1-9]'; then
   exit 1
 fi
 
+# A language runtime may need a null handle before main, with no preopened root.
+# Linking the process profile alone must not add this import.
+cat > "$work/fill-stdio.c" <<'EOF'
+#include <unistd.h>
+int main(void) { return __waffle_fill_stdio(STDIN_FILENO); }
+EOF
+"$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--max-memory=268435456 "$work/fill-stdio.c" "$libdir/waffle-process.o" \
+  -o "$work/fill-stdio.wasm"
+fill_info=$(inspect_wasm "$work/fill-stdio.wasm")
+if ! grep -Fxq 'IMPORT=runtime_proc.fill_stdio:(i32)->(i32)' <<< "$fill_info"; then
+  echo "FAIL: process profile missing runtime_proc.fill_stdio" >&2
+  exit 1
+fi
+if grep -Fq 'IMPORT=runtime_proc.fill_stdio:' <<< "$fork_info"; then
+  echo "FAIL: process profile retained unused runtime_proc.fill_stdio" >&2
+  exit 1
+fi
+
 # 3b. Continuation-profile fork(): waffle-continuation-fork.o defines a real fork() that the
 #     wafflify pass transforms. Checks:
 #     - the object's runtime imports are exactly fork_reserve, fork_resume, the deferral's

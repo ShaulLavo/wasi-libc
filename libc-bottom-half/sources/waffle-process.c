@@ -29,6 +29,7 @@ RUNTIME_PROC("pipe2") extern int32_t __waffle_rp_pipe2(int32_t *fds,
                                                        uint32_t flags);
 RUNTIME_PROC("fd_dup") extern int32_t
     __waffle_rp_fd_dup(uint32_t fd, uint32_t target, uint32_t flags);
+RUNTIME_PROC("fill_stdio") extern int32_t __waffle_rp_fill_stdio(int32_t fd);
 RUNTIME_PROC("fd_cloexec") extern int32_t __waffle_rp_fd_cloexec(uint32_t fd,
                                                                  int32_t mode);
 RUNTIME_PROC("process_id") extern int32_t __waffle_rp_process_id(void);
@@ -139,6 +140,14 @@ int dup2(int fd, int newfd) {
     return result < 0 ? fail(result) : newfd;
   }
   return descriptor_result(__waffle_rp_fd_dup(fd, newfd, RP_DUP_EXACT));
+}
+
+int __waffle_fill_stdio(int fd) {
+  if (fd < STDIN_FILENO || fd > STDERR_FILENO) {
+    errno = EINVAL;
+    return -1;
+  }
+  return descriptor_result(__waffle_rp_fill_stdio(fd));
 }
 
 int __waffle_fd_cloexec(int fd, int mode) {

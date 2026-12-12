@@ -52,6 +52,11 @@ int posix_close(int, int);
 int dup(int);
 int dup2(int, int);
 int dup3(int, int, int);
+#ifdef __wasip1__
+/* waffle-process.o fills a vacant standard descriptor with a read-write null
+ * handle without a path lookup. Returns 0 or -1 with errno set. */
+int __waffle_fill_stdio(int fd);
+#endif
 off_t lseek(int, off_t, int);
 #ifdef __wasilibc_unmodified_upstream /* Optimize the readonly case of lseek */
 #else

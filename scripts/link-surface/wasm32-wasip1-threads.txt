@@ -1,4 +1,5 @@
 __res_state waffle-sockets.o
+__waffle_fill_stdio waffle-process.o
 __wasilibc_openat_nomode -
 __wasilibc_random -
 _longjmp -
