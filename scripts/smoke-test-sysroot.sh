@@ -2435,6 +2435,10 @@ fi
 # search it without a pipe that could end llvm-nm early.
 libc_symbols=$("$sdk/bin/llvm-nm" "$libdir/libc.a")
 case "$libc_symbols" in
+  *__SIG_IGN*|*__SIG_ERR*)
+    echo "FAIL: libc.a still defines or references signal sentinel functions" >&2
+    exit 1
+    ;;
   *__waffle_signal_reset_abort*)
     echo "FAIL: libc.a still defines or references __waffle_signal_reset_abort" >&2
     exit 1
@@ -2460,7 +2464,11 @@ fi
 
 cat > "$work/signal-func-only.c" <<'EOF'
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
+_Static_assert((uintptr_t)SIG_DFL == 0, "SIG_DFL must be null");
+_Static_assert((uintptr_t)SIG_IGN == UINTPTR_MAX - 1, "SIG_IGN must reserve the penultimate index");
+_Static_assert((uintptr_t)SIG_ERR == UINTPTR_MAX, "SIG_ERR must reserve the last index");
 static void on_sig(int s) { (void)s; }
 int main(void) {
   signal(SIGUSR1, on_sig);
