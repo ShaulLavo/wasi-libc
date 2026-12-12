@@ -37,6 +37,8 @@ typedef struct __waffle_filestat_ext {
 // it was opened, so this is how the host learns to refuse a directory, as
 // Linux's may_open does, with EISDIR.
 #define __WAFFLE_OFLAGS_WRITE 32u
+// Install the descriptor with FD_CLOEXEC in the same operation as open.
+#define __WAFFLE_OFLAGS_CLOEXEC 64u
 
 // Waffle's poll_oneoff reports each descriptor's state as Linux's poll computes
 // it, in an fd event's eventrwflags above Preview 1's HANGUP bit. REVENTS marks
@@ -56,7 +58,8 @@ typedef struct __waffle_filestat_ext {
 #define __WAFFLE_EVENTTYPE_FD_STATE ((__wasi_eventtype_t)3)
 
 // The Waffle profile's hooks. waffle-command-cwd.o defines each over a
-// runtime_fs import; a plain link leaves them null and imports nothing new.
+// runtime_fs import. waffle-process.o also supplies the open hook. A plain
+// link leaves them null and imports nothing new.
 // Each returns a WASI errno. The open and truncate hooks' answers are final, ENOSYS
 // included. For the others, ENOSYS means the host has no such support, and the
 // caller falls back to plain Preview 1. For system information that means
