@@ -2619,6 +2619,7 @@ fi
 
 # The child environment and the search path are independent spawn inputs.
 "$clang" --target="$target" --sysroot="$sysroot" -O2 -Wall -Werror \
+  -Wl,--wrap=__waffle_runtime_fs_getcwd \
   -Wl,--wrap=__waffle_rp_job_of -Wl,--wrap=__waffle_rp_spawn \
   -Wl,--max-memory=268435456 "$repo_root/scripts/spawn-path.c" \
   "$libdir/waffle-process.o" -o "$work/spawn-path.wasm"
@@ -2636,6 +2637,7 @@ assert [call["executable"] for call in calls] == ["tool"] * 4 + ["./tool", "tool
 assert all("searchPath" not in call for call in calls[4:6]), calls
 assert calls[6]["searchPath"] == "/bin:/usr/bin", calls
 for call in calls:
+    assert call["cwd"] == "/work", call
     assert call["env"] == {"PATH": ":/other"}, call
     assert call["fileActions"] == [{"kind": "chdir", "path": "child"}], call
 PY
