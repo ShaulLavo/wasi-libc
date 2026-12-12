@@ -11,9 +11,10 @@
 #define POLLOUT POLLWRNORM
 
 // POLLPRI is defined for source compatibility. WASI has no out-of-band
-// data, so POLLPRI is never reported in revents. poll() silently strips
-// it when other events are present and returns ENOSYS when it is the
-// only requested event.
+// data, so POLLPRI is never reported in revents. Waffle still watches a
+// POLLPRI-only entry for POLLERR, POLLHUP and POLLNVAL. Plain WASI skips
+// that entry and returns ENOSYS if POLLPRI is the only event requested
+// across the entire call.
 #define POLLPRI 0x0200
 
 #define POLLERR 0x1000
